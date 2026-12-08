@@ -1,0 +1,261 @@
+"""mcp_server.py — Zero-dependency JSON-RPC 2.0 stdio MCP server for `llms-txt-index`."""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any, BinaryIO
+
+from llms_txt_index import __version__
+from llms_txt_index.storage import DocsIndex
+
+PROTOCOL_VERSION = "2024-11-05"
+
+TOOLS_SPEC: list[dict[str, Any]] = [
+    {
+        "name": "search_docs",
+        "description": "Search indexed llms.txt / llms-full.txt documentation with SQLite FTS5 BM25.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query text."},
+                "source": {
+                    "type": "string",
+                    "description": "Optional source slug filter (e.g. 'transformers').",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max hits to return (1-50, default 5).",
+                    "default": 5,
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "read_doc",
+        "description": "Read full markdown content of an indexed doc by path or URL (paginated).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_url": {
+                    "type": "string",
+                    "description": "Relative doc path or original URL returned by search_docs.",
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "Character offset for pagination (default 0).",
+                    "default": 0,
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "description": "Max characters to return (default 8000).",
+                    "default": 8000,
+                },
+            },
+            "required": ["path_or_url"],
+        },
+    },
+    {
+        "name": "list_sources",
+        "description": "List all indexed documentation sources with document counts and URLs.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "list_docs",
+        "description": "List indexed document paths and titles, optionally filtered by source.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Optional source slug filter."},
+                "limit": {"type": "integer", "default": 50},
+                "offset": {"type": "integer", "default": 0},
+            },
+        },
+    },
+]
+
+
+class StdioMCPServer:
+    """Minimal, strictly read-only MCP stdio server over JSON-RPC 2.0."""
+
+    def __init__(self, index: DocsIndex) -> None:
+        self.index = index
+
+    def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "search_docs":
+            query = str(args.get("query", "")).strip()
+            if not query:
+                return _tool_error("Missing required argument: query")
+            hits = self.index.search(
+                query,
+                source=str(args.get("source", "")),
+                limit=int(args.get("limit", 5) or 5),
+            )
+            return _tool_json({"query": query, "count": len(hits), "hits": hits})
+
+        if name == "read_doc":
+            key = str(args.get("path_or_url", "")).strip()
+            if not key:
+                return _tool_error("Missing required argument: path_or_url")
+            doc = self.index.get_doc(
+                key,
+                offset=int(args.get("offset", 0) or 0),
+                max_chars=int(args.get("max_chars", 8000) or 8000),
+            )
+            if doc is None:
+                return _tool_error(f"Document not found: {key}")
+            return _tool_json(doc)
+
+        if name == "list_sources":
+            sources = self.index.list_sources()
+            return _tool_json({"count": len(sources), "sources": sources})
+
+        if name == "list_docs":
+            docs = self.index.list_docs(
+                source=str(args.get("source", "")),
+                limit=int(args.get("limit", 50) or 50),
+                offset=int(args.get("offset", 0) or 0),
+            )
+            return _tool_json({"count": len(docs), "docs": docs})
+
+        return _tool_error(f"Unknown tool: {name}")
+
+    def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
+        """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
+        req_id = msg.get("id")
+        method = msg.get("method", "")
+        params = msg.get("params") or {}
+
+        # Notifications have no `id` and expect no reply.
+        if req_id is None and method.startswith("notifications/"):
+            return None
+
+        if method == "initialize":
+            client_proto = str(params.get("protocolVersion") or PROTOCOL_VERSION)
+            return _ok(
+                req_id,
+                {
+                    "protocolVersion": client_proto,
+                    "capabilities": {"tools": {}, "resources": {}},
+                    "serverInfo": {"name": "llms-txt-index", "version": __version__},
+                },
+            )
+
+        if method == "ping":
+            return _ok(req_id, {})
+
+        if method == "tools/list":
+            return _ok(req_id, {"tools": TOOLS_SPEC})
+
+        if method == "tools/call":
+            name = str(params.get("name", ""))
+            args = params.get("arguments") or {}
+            if not isinstance(args, dict):
+                return _err(req_id, -32602, "Tool arguments must be a JSON object")
+            return _ok(req_id, self._call_tool(name, args))
+
+        if method == "resources/list":
+            docs = self.index.list_docs(limit=200)
+            resources = [
+                {
+                    "uri": f"llms-doc:///{d['path']}",
+                    "name": d["title"],
+                    "description": d["summary"],
+                    "mimeType": "text/markdown",
+                }
+                for d in docs
+            ]
+            return _ok(req_id, {"resources": resources})
+
+        if method == "resources/read":
+            uri = str(params.get("uri", ""))
+            path = uri.removeprefix("llms-doc:///")
+            doc = self.index.get_doc(path)
+            if not doc:
+                return _err(req_id, -32002, f"Resource not found: {uri}")
+            return _ok(
+                req_id,
+                {
+                    "contents": [
+                        {"uri": uri, "mimeType": "text/markdown", "text": doc["content"]}
+                    ]
+                },
+            )
+
+        if req_id is None:
+            return None
+        return _err(req_id, -32601, f"Method not found: {method}")
+
+    def serve(self, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -> None:
+        """Run stdio loop supporting both newline-delimited JSON and Content-Length framing."""
+        inp = stdin or sys.stdin.buffer
+        out = stdout or sys.stdout.buffer
+        while True:
+            msg, framed = _read_rpc_message(inp)
+            if msg is None:
+                break
+            if "_parse_error" in msg:
+                resp = _err(None, -32700, msg["_parse_error"])
+            else:
+                resp = self.handle_message(msg)
+            if resp is not None:
+                _write_rpc_message(out, resp, framed=framed)
+
+
+def _ok(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _err(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def _tool_json(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
+        "isError": False,
+    }
+
+
+def _tool_error(message: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": message}], "isError": True}
+
+
+def _read_rpc_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
+    while True:
+        line = stream.readline()
+        if not line:
+            return None, False
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.lower().startswith(b"content-length:"):
+            try:
+                length = int(stripped.split(b":", 1)[1].strip())
+            except ValueError as exc:
+                return {"_parse_error": f"Invalid Content-Length: {exc}"}, True
+            # Consume remaining headers until blank line.
+            while True:
+                hdr = stream.readline()
+                if not hdr or hdr in (b"\r\n", b"\n"):
+                    break
+            body = stream.read(length)
+            try:
+                return json.loads(body.decode("utf-8")), True
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                return {"_parse_error": f"Invalid JSON payload: {exc}"}, True
+        try:
+            return json.loads(stripped.decode("utf-8")), False
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return {"_parse_error": f"Invalid JSON line: {exc}"}, False
+
+
+def _write_rpc_message(stream: BinaryIO, payload: dict[str, Any], *, framed: bool) -> None:
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if framed:
+        header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
+        stream.write(header + encoded)
+    else:
+        stream.write(encoded + b"\n")
+    stream.flush()
