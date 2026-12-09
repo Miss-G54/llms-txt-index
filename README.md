@@ -13,7 +13,9 @@ Zero-dependency Python (`3.10+` stdlib only) SQLite WAL + FTS5 BM25 indexer and 
 - **Handles real-world `llms-full.txt` quirks:** Supports `### Title\nhttps://...` (Hugging Face / Mintlify), `# Title\nSource: https://...` (Anthropic / Nextra), and URL-less `# Heading` bundles, with **TOC-verified unclosed-fence recovery** so broken upstream code blocks never swallow subsequent pages.
 - **Fast incremental updates:** Stores SHA-256 content digests per page plus HTTP `ETag` / `Last-Modified` headers per source (`304 Not Modified` instant skip on `sync`, optional `--prune` to remove vanished pages).
 - **Safe by default:** Built-in SSRF guard blocks loopback, private RFC1918, link-local/metadata IPs, and unsafe redirects; supports HTTP proxy pools (`--proxy` / `LLMS_TXT_PROXIES`).
-- **Built-in read-only MCP server:** `llms-txt-index serve` speaks JSON-RPC 2.0 over stdio (both newline-delimited JSON and `Content-Length` framing) with `?mode=ro` SQLite isolation — exposing `search_docs`, `read_doc` (paginated), `list_sources`, `list_docs`, plus MCP `resources/list` and `resources/read`.
+- **Persistent local agent annotations (`v0.2.0`, zero telemetry):** Attach durable gotchas, workarounds, and tags to any doc path or URL (`llms-txt-index annotate ...`). Annotations survive upstream doc re-syncs and are returned automatically via `--with-annotations` and MCP `read_doc` / `search_docs`.
+- **Identifier-aware FTS5 search (`v0.2.0`):** Automatic `AND -> OR -> identifier-expanded` fallback splits `CamelCase`, alphanumeric boundaries (`auth0` <-> `auth 0`), and hyphenated/compact names (`node-fetch` <-> `nodefetch`).
+- **Built-in read-only MCP server:** `llms-txt-index serve` speaks JSON-RPC 2.0 over stdio (both newline-delimited JSON and `Content-Length` framing) with `?mode=ro` SQLite isolation — exposing `search_docs`, `read_doc` (paginated), `list_sources`, `list_docs`, `list_annotations`, plus opt-in `annotate_doc` (`--allow-annotations`) and MCP `resources/list` / `resources/read`.
 
 ## Install
 
@@ -38,10 +40,15 @@ llms-txt-index search "flash attention" --source transformers --limit 5
 # Paginated full-document read (token-budget friendly)
 llms-txt-index read transformers/perf_infer_gpu_one.md --offset 0 --max-chars 4000
 
+# Save, list, and read persistent local agent annotations (survives `sync`)
+llms-txt-index annotate transformers/perf_infer_gpu_one.md "Pin torch>=2.5 for SDPA." --tags gpu,gotcha
+llms-txt-index search "flash attention" --with-annotations
+llms-txt-index annotate --list
+
 # Incremental re-sync using stored ETags (304 Not Modified when unchanged)
 llms-txt-index sync
 
-# Start the read-only stdio MCP server
+# Start the read-only stdio MCP server (or pass --allow-annotations for writable annotate_doc)
 llms-txt-index serve
 ```
 
@@ -62,10 +69,12 @@ llms-txt-index serve
 
 | Tool | Purpose |
 | :--- | :--- |
-| `search_docs(query, source?, limit?)` | Weighted FTS5 BM25 search (`title`, `summary`, `section`, `content`, `source`) with snippets and automatic `AND -> OR` fallback |
-| `read_doc(path_or_url, offset?, max_chars?)` | Paginated full Markdown reader (`truncated` + `total_chars` metadata) |
+| `search_docs(query, source?, limit?, with_annotations?)` | Weighted FTS5 BM25 search with snippets, local annotations, and automatic `AND -> OR -> identifier` fallback |
+| `read_doc(path_or_url, offset?, max_chars?, with_annotation?)` | Paginated full Markdown reader (`truncated`, `total_chars`, and saved annotation) |
 | `list_sources()` | Lists all indexed sources, origins, sync modes, and doc counts |
 | `list_docs(source?, limit?, offset?)` | Lists indexed document paths and titles |
+| `list_annotations(source?)` | Lists saved local agent annotations |
+| `annotate_doc(doc_key, note?, tags?, clear?)` | Opt-in writable tool (`serve --allow-annotations`) to save/clear local notes |
 
 ## License
 

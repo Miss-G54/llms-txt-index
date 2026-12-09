@@ -3,37 +3,17 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import sqlite3
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from llms_txt_index import notes_store as _ann
 from llms_txt_index.parser import ParsedDoc
+from llms_txt_index.query_utils import sanitize_fts5_query
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "llms-txt-index" / "docs.db"
-_TOKEN_RE = re.compile(r"[\w.-]+")
-
-
-def sanitize_fts5_query(query: str, joiner: str = " ") -> str:
-    """Convert arbitrary user text into safe double-quoted FTS5 tokens."""
-    if not query:
-        return ""
-    cleaned = query.replace('"', " ").replace("'", " ")
-    safe: list[str] = []
-    seen: set[str] = set()
-    for raw in _TOKEN_RE.findall(cleaned):
-        tok = raw.strip(".-")
-        if not tok:
-            continue
-        low = tok.lower()
-        if low in seen:
-            continue
-        seen.add(low)
-        safe.append(f'"{tok}"')
-        if len(safe) >= 12:
-            break
-    return joiner.join(safe)
 
 
 class DocsIndex:
@@ -117,6 +97,7 @@ class DocsIndex:
                 END;
                 """
             )
+            conn.executescript(_ann.ANNOTATIONS_DDL)
             conn.commit()
 
     @staticmethod
@@ -260,31 +241,44 @@ class DocsIndex:
         source: str = "",
         limit: int = 5,
         match_mode: str = "auto",
+        *,
+        with_annotations: bool = False,
     ) -> list[dict[str, Any]]:
-        """BM25 search with optional source filter and automatic OR fallback in `auto` mode."""
+        """BM25 search with source filter, auto OR fallback, and identifier expansion."""
         lim = max(1, min(int(limit or 5), 50))
         src = (source or "").strip().lower()
+        hits: list[dict[str, Any]] = []
         if match_mode == "or":
             fts_q = sanitize_fts5_query(query, joiner=" OR ")
-            return self._run_fts(fts_q, src, lim) if fts_q else []
-
-        fts_and = sanitize_fts5_query(query, joiner=" ")
-        if not fts_and:
-            return []
-        hits = self._run_fts(fts_and, src, lim)
-        if hits or match_mode == "and":
-            return hits
-        # Auto fallback: relax multi-token queries to OR when strict AND yields nothing.
-        if " " in fts_and:
-            fts_or = sanitize_fts5_query(query, joiner=" OR ")
-            return self._run_fts(fts_or, src, lim)
-        return []
+            hits = self._run_fts(fts_q, src, lim) if fts_q else []
+        else:
+            fts_and = sanitize_fts5_query(query, joiner=" ")
+            if not fts_and:
+                return []
+            hits = self._run_fts(fts_and, src, lim)
+            if not hits and match_mode != "and":
+                if " " in fts_and:
+                    fts_or = sanitize_fts5_query(query, joiner=" OR ")
+                    hits = self._run_fts(fts_or, src, lim)
+                if not hits:
+                    fts_exp = sanitize_fts5_query(query, joiner=" OR ", expand_identifiers=True)
+                    if fts_exp and fts_exp != fts_and:
+                        hits = self._run_fts(fts_exp, src, lim)
+        if with_annotations and hits:
+            with closing(self.connect()) as conn:
+                ann_map = _ann.fetch_annotations_map(conn, (h["path"] for h in hits))
+            for h in hits:
+                if h["path"] in ann_map:
+                    h["annotation"] = ann_map[h["path"]]
+        return hits
 
     def get_doc(
         self,
         path_or_url: str,
         offset: int = 0,
         max_chars: int = 0,
+        *,
+        with_annotation: bool = False,
     ) -> dict[str, Any] | None:
         with closing(self.connect()) as conn:
             row = conn.execute(
@@ -292,6 +286,7 @@ class DocsIndex:
                 "FROM docs WHERE path = ? OR url = ? LIMIT 1",
                 (path_or_url, path_or_url),
             ).fetchone()
+            ann = _ann.get_annotation(conn, row["path"]) if (row and with_annotation) else None
         if not row:
             return None
         doc = dict(row)
@@ -305,7 +300,30 @@ class DocsIndex:
         doc["total_chars"] = full_len
         doc["offset"] = start
         doc["truncated"] = (start + len(chunk)) < full_len
+        if ann is not None:
+            doc["annotation"] = ann
         return doc
+
+    def set_annotation(
+        self,
+        doc_key: str,
+        note: str,
+        tags: Iterable[str] | str | None = None,
+    ) -> dict[str, Any]:
+        with closing(self.connect()) as conn:
+            return _ann.set_annotation(conn, doc_key, note, tags=tags)
+
+    def get_annotation(self, doc_key: str) -> dict[str, Any] | None:
+        with closing(self.connect()) as conn:
+            return _ann.get_annotation(conn, doc_key)
+
+    def clear_annotation(self, doc_key: str) -> bool:
+        with closing(self.connect()) as conn:
+            return _ann.clear_annotation(conn, doc_key)
+
+    def list_annotations(self, source: str = "") -> list[dict[str, Any]]:
+        with closing(self.connect()) as conn:
+            return _ann.list_annotations(conn, source=source)
 
     def list_sources(self) -> list[dict[str, Any]]:
         with closing(self.connect()) as conn:
@@ -360,10 +378,12 @@ class DocsIndex:
             by_src = conn.execute(
                 "SELECT source, COUNT(*) AS cnt FROM docs GROUP BY source ORDER BY cnt DESC"
             ).fetchall()
+            ann_cnt = conn.execute("SELECT COUNT(*) FROM annotations").fetchone()[0]
         return {
             "db_path": str(self.db_path),
             "total_docs": total,
             "total_chars": total_bytes,
             "sources": len(by_src),
+            "annotations": ann_cnt,
             "by_source": {r["source"]: r["cnt"] for r in by_src},
         }

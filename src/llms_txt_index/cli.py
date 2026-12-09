@@ -56,13 +56,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--source", default="", help="Filter by source slug")
     p_search.add_argument("--limit", type=int, default=5)
     p_search.add_argument("--match", choices=("auto", "and", "or"), default="auto")
+    p_search.add_argument("--with-annotations", action="store_true", help="Include saved notes")
     p_search.add_argument("--json", action="store_true")
 
     p_read = sub.add_parser("read", help="Read full markdown content by path or URL")
     p_read.add_argument("path_or_url", help="Relative path or source URL")
     p_read.add_argument("--offset", type=int, default=0)
     p_read.add_argument("--max-chars", type=int, default=0)
+    p_read.add_argument("--with-annotations", action="store_true", help="Include saved note")
     p_read.add_argument("--json", action="store_true")
+
+    p_ann = sub.add_parser("annotate", help="Save, list, or clear local agent annotations")
+    p_ann.add_argument("doc_key", nargs="?", default="", help="Doc path, URL, or custom key")
+    p_ann.add_argument("note", nargs="?", default="", help="Note text to save")
+    p_ann.add_argument("--tags", default="", help="Comma-separated tags (e.g. gotcha,auth)")
+    p_ann.add_argument("--clear", action="store_true", help="Clear annotation for doc_key")
+    p_ann.add_argument("--list", dest="list_all", action="store_true", help="List saved notes")
+    p_ann.add_argument("--source", default="", help="Optional source filter for --list")
+    p_ann.add_argument("--json", action="store_true")
 
     p_list = sub.add_parser("list", help="List indexed sources or documents")
     p_list.add_argument("--source", default="", help="If set, list docs inside this source")
@@ -77,7 +88,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_stats = sub.add_parser("stats", help="Show index statistics")
     p_stats.add_argument("--json", action="store_true")
 
-    sub.add_parser("serve", help="Run read-only stdio MCP server (JSON-RPC 2.0)")
+    p_serve = sub.add_parser("serve", help="Run stdio MCP server (read-only by default)")
+    p_serve.add_argument(
+        "--allow-annotations",
+        action="store_true",
+        help="Opt-in: expose writable annotate_doc MCP tool on this local SQLite DB",
+    )
     return ap
 
 
@@ -175,6 +191,41 @@ def _cmd_sync(args: argparse.Namespace, index: DocsIndex) -> int:
     return 0
 
 
+def _cmd_annotate(args: argparse.Namespace, index: DocsIndex) -> int:
+    if args.list_all:
+        items = index.list_annotations(source=args.source)
+        if args.json:
+            print(json.dumps(items, ensure_ascii=False, indent=2))
+        else:
+            for item in items:
+                tag_str = f" [{', '.join(item['tags'])}]" if item["tags"] else ""
+                print(f"{item['doc_key']}{tag_str}\n  {item['note']}")
+        return 0
+    if not args.doc_key:
+        print("error: provide doc_key or --list", file=sys.stderr)
+        return 2
+    if args.clear:
+        cleared = index.clear_annotation(args.doc_key)
+        if args.json:
+            print(json.dumps({"doc_key": args.doc_key, "cleared": cleared}, ensure_ascii=False))
+        else:
+            print(f"Cleared annotation for '{args.doc_key}': {cleared}")
+        return 0
+    if not args.note:
+        ann = index.get_annotation(args.doc_key)
+        if ann is None:
+            print(f"error: no annotation found for: {args.doc_key}", file=sys.stderr)
+            return 1
+        print(json.dumps(ann, ensure_ascii=False, indent=2) if args.json else ann["note"])
+        return 0
+    saved = index.set_annotation(args.doc_key, args.note, tags=args.tags)
+    if args.json:
+        print(json.dumps(saved, ensure_ascii=False, indent=2))
+    else:
+        print(f"Saved annotation for '{saved['doc_key']}'.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = _build_parser()
     args = ap.parse_args(argv)
@@ -182,7 +233,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             if not args.db.exists():
                 DocsIndex(args.db)
-            server = StdioMCPServer(DocsIndex(args.db, read_only=True))
+            allow_ann = bool(getattr(args, "allow_annotations", False))
+            server = StdioMCPServer(
+                DocsIndex(args.db, read_only=not allow_ann),
+                allow_annotations=allow_ann,
+            )
             server.serve()
             return 0
 
@@ -191,9 +246,15 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_add(args, index)
         if args.command == "sync":
             return _cmd_sync(args, index)
+        if args.command == "annotate":
+            return _cmd_annotate(args, index)
         if args.command == "search":
             hits = index.search(
-                args.query, source=args.source, limit=args.limit, match_mode=args.match
+                args.query,
+                source=args.source,
+                limit=args.limit,
+                match_mode=args.match,
+                with_annotations=args.with_annotations,
             )
             if args.json:
                 print(json.dumps(hits, ensure_ascii=False, indent=2))
@@ -204,9 +265,16 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  {h['url']}")
                     if h["snippet"]:
                         print(f"  {h['snippet']}")
+                    if "annotation" in h:
+                        print(f"  [note] {h['annotation']['note']}")
             return 0
         if args.command == "read":
-            doc = index.get_doc(args.path_or_url, offset=args.offset, max_chars=args.max_chars)
+            doc = index.get_doc(
+                args.path_or_url,
+                offset=args.offset,
+                max_chars=args.max_chars,
+                with_annotation=args.with_annotations,
+            )
             if doc is None:
                 print(f"error: document not found: {args.path_or_url}", file=sys.stderr)
                 return 1
@@ -215,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"# {doc['title']}\n<!-- path: {doc['path']} | url: {doc['url']} -->\n")
                 print(doc["content"])
+                if "annotation" in doc:
+                    print(f"\n---\n<!-- local annotation -->\n{doc['annotation']['note']}")
             return 0
         if args.command == "list":
             if args.source:
@@ -249,7 +319,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(
                     f"DB: {st['db_path']} | docs={st['total_docs']} | "
-                    f"sources={st['sources']} | chars={st['total_chars']:,}"
+                    f"sources={st['sources']} | annotations={st['annotations']} | "
+                    f"chars={st['total_chars']:,}"
                 )
                 for src, cnt in st["by_source"].items():
                     print(f"  {src:20s} {cnt}")

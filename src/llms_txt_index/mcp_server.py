@@ -28,6 +28,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "description": "Max hits to return (1-50, default 5).",
                     "default": 5,
                 },
+                "with_annotations": {
+                    "type": "boolean",
+                    "description": "Attach saved local agent annotations to matched docs (default true).",
+                    "default": True,
+                },
             },
             "required": ["query"],
         },
@@ -52,6 +57,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "description": "Max characters to return (default 8000).",
                     "default": 8000,
                 },
+                "with_annotation": {
+                    "type": "boolean",
+                    "description": "Attach saved local agent annotation if present (default true).",
+                    "default": True,
+                },
             },
             "required": ["path_or_url"],
         },
@@ -73,14 +83,53 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "list_annotations",
+        "description": "List saved local agent annotations, optionally filtered by source slug.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Optional source slug filter."},
+            },
+        },
+    },
 ]
+
+ANNOTATE_TOOL_SPEC: dict[str, Any] = {
+    "name": "annotate_doc",
+    "description": "Save or clear a persistent local agent note on a doc path/URL (opt-in writable mode).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "doc_key": {"type": "string", "description": "Doc path, URL, or custom key."},
+            "note": {"type": "string", "description": "Annotation text to save."},
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional short tags (e.g. ['gotcha', 'auth']).",
+            },
+            "clear": {
+                "type": "boolean",
+                "description": "Set true to delete the annotation instead of saving.",
+                "default": False,
+            },
+        },
+        "required": ["doc_key"],
+    },
+}
 
 
 class StdioMCPServer:
-    """Minimal, strictly read-only MCP stdio server over JSON-RPC 2.0."""
+    """Minimal MCP stdio server over JSON-RPC 2.0 (strictly read-only by default)."""
 
-    def __init__(self, index: DocsIndex) -> None:
+    def __init__(self, index: DocsIndex, *, allow_annotations: bool = False) -> None:
         self.index = index
+        self.allow_annotations = bool(allow_annotations) and not index.read_only
+
+    def _tools_spec(self) -> list[dict[str, Any]]:
+        if self.allow_annotations:
+            return [*TOOLS_SPEC, ANNOTATE_TOOL_SPEC]
+        return list(TOOLS_SPEC)
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "search_docs":
@@ -91,6 +140,7 @@ class StdioMCPServer:
                 query,
                 source=str(args.get("source", "")),
                 limit=int(args.get("limit", 5) or 5),
+                with_annotations=bool(args.get("with_annotations", True)),
             )
             return _tool_json({"query": query, "count": len(hits), "hits": hits})
 
@@ -102,6 +152,7 @@ class StdioMCPServer:
                 key,
                 offset=int(args.get("offset", 0) or 0),
                 max_chars=int(args.get("max_chars", 8000) or 8000),
+                with_annotation=bool(args.get("with_annotation", True)),
             )
             if doc is None:
                 return _tool_error(f"Document not found: {key}")
@@ -118,6 +169,26 @@ class StdioMCPServer:
                 offset=int(args.get("offset", 0) or 0),
             )
             return _tool_json({"count": len(docs), "docs": docs})
+
+        if name == "list_annotations":
+            items = self.index.list_annotations(source=str(args.get("source", "")))
+            return _tool_json({"count": len(items), "annotations": items})
+
+        if name == "annotate_doc":
+            if not self.allow_annotations:
+                return _tool_error("Annotations write tool is disabled in read-only MCP mode.")
+            doc_key = str(args.get("doc_key", "")).strip()
+            if not doc_key:
+                return _tool_error("Missing required argument: doc_key")
+            if bool(args.get("clear", False)):
+                cleared = self.index.clear_annotation(doc_key)
+                return _tool_json({"doc_key": doc_key, "cleared": cleared})
+            note = str(args.get("note", "")).strip()
+            if not note:
+                return _tool_error("Missing required argument: note")
+            tags = args.get("tags")
+            saved = self.index.set_annotation(doc_key, note, tags=tags)
+            return _tool_json(saved)
 
         return _tool_error(f"Unknown tool: {name}")
 
@@ -146,7 +217,7 @@ class StdioMCPServer:
             return _ok(req_id, {})
 
         if method == "tools/list":
-            return _ok(req_id, {"tools": TOOLS_SPEC})
+            return _ok(req_id, {"tools": self._tools_spec()})
 
         if method == "tools/call":
             name = str(params.get("name", ""))
