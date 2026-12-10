@@ -114,6 +114,21 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "tables_doc",
+        "description": "Extract structured GFM Markdown tables (headers, rows, records, line ranges) from an indexed doc.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
+                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
+                "query": {"type": "string", "description": "Optional substring filter across headers/cells.", "default": ""},
+                "max_tables": {"type": "integer", "description": "Max tables (1-50, default 20).", "default": 20},
+                "with_annotation": {"type": "boolean", "default": True},
+            },
+            "required": ["path_or_url"],
+        },
+    },
+    {
         "name": "list_sources",
         "description": "List all indexed documentation sources with document counts and URLs.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -226,6 +241,21 @@ class StdioMCPServer:
                 )
             except ValueError as exc:
                 return _tool_error(str(exc))
+            if res is None:
+                return _tool_error(f"Document not found: {key}")
+            return _tool_json(res)
+
+        if name == "tables_doc":
+            key = str(args.get("path_or_url", "")).strip()
+            if not key:
+                return _tool_error("Missing required argument: path_or_url")
+            res = self.index.tables_doc(
+                key,
+                section=str(args.get("section", "")),
+                query=str(args.get("query", "")),
+                max_tables=int(args.get("max_tables", 20) or 20),
+                with_annotation=bool(args.get("with_annotation", True)),
+            )
             if res is None:
                 return _tool_error(f"Document not found: {key}")
             return _tool_json(res)

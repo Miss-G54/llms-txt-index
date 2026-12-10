@@ -85,6 +85,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_out.add_argument("path_or_url", help="Relative path or source URL")
     p_out.add_argument("--json", action="store_true")
 
+    p_tbl = sub.add_parser("tables", help="Extract structured GFM Markdown tables from an indexed doc")
+    p_tbl.add_argument("path_or_url", help="Relative path or source URL")
+    p_tbl.add_argument("--section", default="", help="Optional heading slug/title filter")
+    p_tbl.add_argument("--query", default="", help="Optional substring filter across headers/cells")
+    p_tbl.add_argument("--max-tables", type=int, default=20)
+    p_tbl.add_argument("--with-annotations", action="store_true")
+    p_tbl.add_argument("--json", action="store_true")
+
     p_exp = sub.add_parser("export-manifest", help="Export sources & notes to a portable JSON manifest")
     p_exp.add_argument("--source", default="", help="Optional source slug filter")
     p_exp.add_argument("--no-annotations", action="store_true", help="Exclude local annotations")
@@ -397,6 +405,30 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"# Grep: {res['title']} ({res['total_matches']} matches)")
                 for m in res["matches"]:
                     print(f"L{m['line']}: {m['text']}")
+            return 0
+        if args.command == "tables":
+            res = index.tables_doc(
+                args.path_or_url,
+                section=args.section,
+                query=args.query,
+                max_tables=args.max_tables,
+                with_annotation=args.with_annotations,
+            )
+            if res is None:
+                print(f"error: document not found: {args.path_or_url}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                if res.get("section_not_found"):
+                    print(f"error: section not found: {res['section_not_found']}", file=sys.stderr)
+                    return 1
+                print(f"# Tables: {res['title']} ({res['total_tables']} tables)")
+                for tbl in res["tables"]:
+                    print(f"\n## Table {tbl['index']} (L{tbl['line_start']}-L{tbl['line_end']}, {tbl['row_count']} rows)")
+                    print(" | ".join(tbl["headers"]))
+                    for row in tbl["rows"]:
+                        print(" | ".join(row))
             return 0
         if args.command == "list":
             if args.source:

@@ -13,6 +13,7 @@ from llms_txt_index import notes_store as _ann
 from llms_txt_index.outline import extract_outline, grep_markdown, slice_lines, slice_section
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
+from llms_txt_index.tables import extract_tables
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "llms-txt-index" / "docs.db"
 
@@ -353,6 +354,39 @@ class DocsIndex:
             doc["annotation"] = ann
         return doc
 
+    def _resolve_doc_section(
+        self,
+        path_or_url: str,
+        section: str = "",
+        *,
+        with_annotation: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, str, int, dict[str, Any] | None] | None:
+        """Fetch doc and optional annotation, slicing to a requested Markdown section."""
+        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
+        if fetched is None:
+            return None
+        doc, ann = fetched
+        target_text = doc["content"]
+        line_offset = 0
+        sec_query = (section or "").strip()
+        if sec_query:
+            matched = slice_section(target_text, sec_query)
+            if matched is None:
+                missing_meta = {
+                    "path": doc["path"],
+                    "source": doc["source"],
+                    "url": doc["url"],
+                    "title": doc["title"],
+                    "section_not_found": sec_query,
+                    "available_sections": [h["slug"] for h in extract_outline(target_text)],
+                }
+                if ann is not None:
+                    missing_meta["annotation"] = ann
+                return doc, ann, "", 0, missing_meta
+            target_text = matched["content"]
+            line_offset = matched["line_start"] - 1
+        return doc, ann, target_text, line_offset, None
+
     def grep_doc(
         self,
         path_or_url: str,
@@ -366,27 +400,14 @@ class DocsIndex:
         with_annotation: bool = False,
     ) -> dict[str, Any] | None:
         """Grep inside an indexed document (or section) with line numbers and context."""
-        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
-        if fetched is None:
+        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
+        if scoped is None:
             return None
-        doc, ann = fetched
-        target_text = doc["content"]
-        line_offset = 0
-        sec_query = (section or "").strip()
-        if sec_query:
-            matched = slice_section(target_text, sec_query)
-            if matched is None:
-                return {
-                    "path": doc["path"],
-                    "source": doc["source"],
-                    "title": doc["title"],
-                    "section_not_found": sec_query,
-                    "available_sections": [h["slug"] for h in extract_outline(target_text)],
-                    "total_matches": 0,
-                    "matches": [],
-                }
-            target_text = matched["content"]
-            line_offset = matched["line_start"] - 1
+        doc, ann, target_text, line_offset, missing_meta = scoped
+        if missing_meta is not None:
+            missing_meta["total_matches"] = 0
+            missing_meta["matches"] = []
+            return missing_meta
 
         res = grep_markdown(
             target_text,
@@ -401,6 +422,44 @@ class DocsIndex:
         res["source"] = doc["source"]
         res["url"] = doc["url"]
         res["title"] = doc["title"]
+        if ann is not None:
+            res["annotation"] = ann
+        return res
+
+    def tables_doc(
+        self,
+        path_or_url: str,
+        *,
+        section: str = "",
+        query: str = "",
+        max_tables: int = 20,
+        with_annotation: bool = False,
+    ) -> dict[str, Any] | None:
+        """Extract structured GFM Markdown tables inside an indexed document (or section)."""
+        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
+        if scoped is None:
+            return None
+        doc, ann, target_text, line_offset, missing_meta = scoped
+        if missing_meta is not None:
+            missing_meta["total_tables"] = 0
+            missing_meta["tables"] = []
+            return missing_meta
+
+        tables = extract_tables(
+            target_text,
+            query=query,
+            line_offset=line_offset,
+            max_tables=max_tables,
+        )
+        res: dict[str, Any] = {
+            "path": doc["path"],
+            "source": doc["source"],
+            "url": doc["url"],
+            "title": doc["title"],
+            "query": query,
+            "total_tables": len(tables),
+            "tables": tables,
+        }
         if ann is not None:
             res["annotation"] = ann
         return res
