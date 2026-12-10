@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from llms_txt_index import notes_store as _ann
+from llms_txt_index.outline import extract_outline, slice_section
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
 
@@ -272,12 +273,32 @@ class DocsIndex:
                     h["annotation"] = ann_map[h["path"]]
         return hits
 
+    def get_outline(self, path_or_url: str) -> dict[str, Any] | None:
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                "SELECT path, source, url, title, content FROM docs WHERE path = ? OR url = ? LIMIT 1",
+                (path_or_url, path_or_url),
+            ).fetchone()
+        if not row:
+            return None
+        headings = extract_outline(row["content"])
+        return {
+            "path": row["path"],
+            "source": row["source"],
+            "url": row["url"],
+            "title": row["title"],
+            "total_chars": len(row["content"]),
+            "heading_count": len(headings),
+            "headings": headings,
+        }
+
     def get_doc(
         self,
         path_or_url: str,
         offset: int = 0,
         max_chars: int = 0,
         *,
+        section: str = "",
         with_annotation: bool = False,
     ) -> dict[str, Any] | None:
         with closing(self.connect()) as conn:
@@ -290,12 +311,29 @@ class DocsIndex:
         if not row:
             return None
         doc = dict(row)
-        full_len = len(doc["content"])
+        raw_content = doc["content"]
+        sec_query = (section or "").strip()
+        if sec_query:
+            matched = slice_section(raw_content, sec_query)
+            if matched is None:
+                doc["content"] = ""
+                doc["total_chars"] = 0
+                doc["offset"] = 0
+                doc["truncated"] = False
+                doc["section_not_found"] = sec_query
+                doc["available_sections"] = [h["slug"] for h in extract_outline(raw_content)]
+                if ann is not None:
+                    doc["annotation"] = ann
+                return doc
+            doc["matched_section"] = {k: v for k, v in matched.items() if k != "content"}
+            raw_content = matched["content"]
+
+        full_len = len(raw_content)
         start = max(0, int(offset or 0))
         if max_chars and max_chars > 0:
-            chunk = doc["content"][start : start + max_chars]
+            chunk = raw_content[start : start + max_chars]
         else:
-            chunk = doc["content"][start:]
+            chunk = raw_content[start:]
         doc["content"] = chunk
         doc["total_chars"] = full_len
         doc["offset"] = start

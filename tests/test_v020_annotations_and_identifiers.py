@@ -41,8 +41,9 @@ def _seed_index(tmp_path: Path) -> tuple[Path, DocsIndex]:
     return db_path, idx
 
 
-def test_version_is_020() -> None:
-    assert __version__ == "0.2.0"
+def test_version_is_semver() -> None:
+    parts = tuple(int(p) for p in __version__.split(".")[:3])
+    assert parts >= (0, 3, 0)
 
 
 def test_identifier_aware_fts5_search_matches_split_and_joined_variants(tmp_path: Path) -> None:

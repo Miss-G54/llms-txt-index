@@ -9,6 +9,7 @@ from pathlib import Path
 
 from llms_txt_index import __version__
 from llms_txt_index.http_client import FetchSecurityError, parse_proxies
+from llms_txt_index.manifest import export_manifest, import_manifest
 from llms_txt_index.mcp_server import StdioMCPServer
 from llms_txt_index.storage import DEFAULT_DB_PATH, DocsIndex
 from llms_txt_index.sync import infer_source_name, ingest_local, sync_remote
@@ -61,10 +62,29 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_read = sub.add_parser("read", help="Read full markdown content by path or URL")
     p_read.add_argument("path_or_url", help="Relative path or source URL")
+    p_read.add_argument("--section", default="", help="Read only matching heading slug/title")
     p_read.add_argument("--offset", type=int, default=0)
     p_read.add_argument("--max-chars", type=int, default=0)
     p_read.add_argument("--with-annotations", action="store_true", help="Include saved note")
     p_read.add_argument("--json", action="store_true")
+
+    p_out = sub.add_parser("outline", help="Print Markdown heading outline for an indexed doc")
+    p_out.add_argument("path_or_url", help="Relative path or source URL")
+    p_out.add_argument("--json", action="store_true")
+
+    p_exp = sub.add_parser("export-manifest", help="Export sources & notes to a portable JSON manifest")
+    p_exp.add_argument("--source", default="", help="Optional source slug filter")
+    p_exp.add_argument("--no-annotations", action="store_true", help="Exclude local annotations")
+    p_exp.add_argument("-o", "--output", type=Path, default=None, help="Output file path (stdout if omitted)")
+
+    p_imp = sub.add_parser("import-manifest", help="Import sources & notes from a JSON manifest")
+    p_imp.add_argument("manifest", type=Path, help="Path to JSON manifest file")
+    p_imp.add_argument("--no-sync", action="store_true", help="Register sources without fetching upstream")
+    p_imp.add_argument("--no-annotations", action="store_true", help="Skip importing annotations")
+    p_imp.add_argument("--dry-run", action="store_true", help="Validate manifest without modifying DB")
+    p_imp.add_argument("--proxy", default="", help="HTTP proxy URL (or comma-separated pool)")
+    p_imp.add_argument("--allow-private", action="store_true")
+    p_imp.add_argument("--json", action="store_true")
 
     p_ann = sub.add_parser("annotate", help="Save, list, or clear local agent annotations")
     p_ann.add_argument("doc_key", nargs="?", default="", help="Doc path, URL, or custom key")
@@ -268,11 +288,60 @@ def main(argv: list[str] | None = None) -> int:
                     if "annotation" in h:
                         print(f"  [note] {h['annotation']['note']}")
             return 0
+        if args.command == "outline":
+            out = index.get_outline(args.path_or_url)
+            if out is None:
+                print(f"error: document not found: {args.path_or_url}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+            else:
+                print(f"# Outline: {out['title']} ({out['heading_count']} headings, {out['total_chars']:,} chars)")
+                for h in out["headings"]:
+                    indent = "  " * (h["level"] - 1)
+                    print(f"{indent}- {h['title']} [#{h['slug']}] (L{h['line_start']}-L{h['line_end']}, {h['char_length']} chars)")
+            return 0
+        if args.command == "export-manifest":
+            data = export_manifest(index, source=args.source, include_annotations=not args.no_annotations)
+            text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+            if args.output:
+                args.output.write_text(text, encoding="utf-8")
+            else:
+                print(text, end="")
+            return 0
+        if args.command == "import-manifest":
+            raw = json.loads(args.manifest.read_text(encoding="utf-8"))
+            sync_fn = None
+            if not args.no_sync:
+                proxies = parse_proxies(args.proxy)
+
+                def _sync_one(origin: str, src: str) -> dict[str, object]:
+                    return sync_remote(
+                        origin, source=src, index=index, proxies=proxies, allow_private=args.allow_private
+                    )
+
+                sync_fn = _sync_one
+            res = import_manifest(
+                index,
+                raw,
+                sync_fn=sync_fn,
+                import_annotations=not args.no_annotations,
+                dry_run=args.dry_run,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"Manifest imported: sources={res['sources_imported']}/{res['sources_registered']} "
+                    f"annotations={res['annotations_imported']} errors={len(res['errors'])}"
+                )
+            return 1 if res["errors"] else 0
         if args.command == "read":
             doc = index.get_doc(
                 args.path_or_url,
                 offset=args.offset,
                 max_chars=args.max_chars,
+                section=args.section,
                 with_annotation=args.with_annotations,
             )
             if doc is None:
@@ -282,6 +351,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(doc, ensure_ascii=False, indent=2))
             else:
                 print(f"# {doc['title']}\n<!-- path: {doc['path']} | url: {doc['url']} -->\n")
+                if doc.get("section_not_found"):
+                    print(f"error: section not found: {doc['section_not_found']}", file=sys.stderr)
+                    print(f"available: {', '.join(doc.get('available_sections', []))}", file=sys.stderr)
+                    return 1
                 print(doc["content"])
                 if "annotation" in doc:
                     print(f"\n---\n<!-- local annotation -->\n{doc['annotation']['note']}")

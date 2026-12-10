@@ -15,7 +15,9 @@ Zero-dependency Python (`3.10+` stdlib only) SQLite WAL + FTS5 BM25 indexer and 
 - **Safe by default:** Built-in SSRF guard blocks loopback, private RFC1918, link-local/metadata IPs, and unsafe redirects; supports HTTP proxy pools (`--proxy` / `LLMS_TXT_PROXIES`).
 - **Persistent local agent annotations (`v0.2.0`, zero telemetry):** Attach durable gotchas, workarounds, and tags to any doc path or URL (`llms-txt-index annotate ...`). Annotations survive upstream doc re-syncs and are returned automatically via `--with-annotations` and MCP `read_doc` / `search_docs`.
 - **Identifier-aware FTS5 search (`v0.2.0`):** Automatic `AND -> OR -> identifier-expanded` fallback splits `CamelCase`, alphanumeric boundaries (`auth0` <-> `auth 0`), and hyphenated/compact names (`node-fetch` <-> `nodefetch`).
-- **Built-in read-only MCP server:** `llms-txt-index serve` speaks JSON-RPC 2.0 over stdio (both newline-delimited JSON and `Content-Length` framing) with `?mode=ro` SQLite isolation — exposing `search_docs`, `read_doc` (paginated), `list_sources`, `list_docs`, `list_annotations`, plus opt-in `annotate_doc` (`--allow-annotations`) and MCP `resources/list` / `resources/read`.
+- **Fence-aware Markdown outline & targeted section reader (`v0.3.0`):** Inspect any long doc's heading tree (`outline_doc` / `llms-txt-index outline`) without mistaking `# comments` inside code blocks for headings, then jump straight to a section (`read_doc(..., section="flashattention-2")` / `llms-txt-index read ... --section ...`) to save context tokens.
+- **Portable JSON source & annotation manifests (`v0.3.0`):** Share team doc indexes and gotcha notes via `llms-txt-index export-manifest -o llms-sources.json` and hydrate locally with `llms-txt-index import-manifest llms-sources.json`.
+- **Built-in read-only MCP server:** `llms-txt-index serve` speaks JSON-RPC 2.0 over stdio (both newline-delimited JSON and `Content-Length` framing) with `?mode=ro` SQLite isolation — exposing `search_docs`, `outline_doc`, `read_doc` (paginated + section-targeted), `list_sources`, `list_docs`, `list_annotations`, plus opt-in `annotate_doc` (`--allow-annotations`) and MCP `resources/list` / `resources/read`.
 
 ## Install
 
@@ -37,8 +39,14 @@ llms-txt-index add ./docs/llms-full.txt --source mydocs
 # Fast offline BM25 search
 llms-txt-index search "flash attention" --source transformers --limit 5
 
-# Paginated full-document read (token-budget friendly)
+# Paginated or section-targeted Markdown read (token-budget friendly)
+llms-txt-index outline transformers/perf_infer_gpu_one.md
+llms-txt-index read transformers/perf_infer_gpu_one.md --section "flashattention-2"
 llms-txt-index read transformers/perf_infer_gpu_one.md --offset 0 --max-chars 4000
+
+# Export / import portable source + annotation manifests
+llms-txt-index export-manifest -o llms-sources.json
+llms-txt-index import-manifest llms-sources.json
 
 # Save, list, and read persistent local agent annotations (survives `sync`)
 llms-txt-index annotate transformers/perf_infer_gpu_one.md "Pin torch>=2.5 for SDPA." --tags gpu,gotcha
@@ -70,7 +78,8 @@ llms-txt-index serve
 | Tool | Purpose |
 | :--- | :--- |
 | `search_docs(query, source?, limit?, with_annotations?)` | Weighted FTS5 BM25 search with snippets, local annotations, and automatic `AND -> OR -> identifier` fallback |
-| `read_doc(path_or_url, offset?, max_chars?, with_annotation?)` | Paginated full Markdown reader (`truncated`, `total_chars`, and saved annotation) |
+| `outline_doc(path_or_url)` | Fence-aware Markdown heading tree (slugs, levels, line ranges, char lengths) |
+| `read_doc(path_or_url, section?, offset?, max_chars?, with_annotation?)` | Paginated or section-targeted Markdown reader (`matched_section`, `truncated`, `total_chars`, and saved annotation) |
 | `list_sources()` | Lists all indexed sources, origins, sync modes, and doc counts |
 | `list_docs(source?, limit?, offset?)` | Lists indexed document paths and titles |
 | `list_annotations(source?)` | Lists saved local agent annotations |

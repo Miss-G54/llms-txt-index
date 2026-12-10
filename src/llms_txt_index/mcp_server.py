@@ -47,6 +47,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Relative doc path or original URL returned by search_docs.",
                 },
+                "section": {
+                    "type": "string",
+                    "description": "Optional heading slug, title, or substring (from outline_doc) to read only that section.",
+                    "default": "",
+                },
                 "offset": {
                     "type": "integer",
                     "description": "Character offset for pagination (default 0).",
@@ -61,6 +66,20 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Attach saved local agent annotation if present (default true).",
                     "default": True,
+                },
+            },
+            "required": ["path_or_url"],
+        },
+    },
+    {
+        "name": "outline_doc",
+        "description": "Return a fence-aware Markdown heading outline (slugs, levels, line ranges, char lengths) for an indexed doc.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_url": {
+                    "type": "string",
+                    "description": "Relative doc path or original URL returned by search_docs.",
                 },
             },
             "required": ["path_or_url"],
@@ -152,11 +171,21 @@ class StdioMCPServer:
                 key,
                 offset=int(args.get("offset", 0) or 0),
                 max_chars=int(args.get("max_chars", 8000) or 8000),
+                section=str(args.get("section", "")),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if doc is None:
                 return _tool_error(f"Document not found: {key}")
             return _tool_json(doc)
+
+        if name == "outline_doc":
+            key = str(args.get("path_or_url", "")).strip()
+            if not key:
+                return _tool_error("Missing required argument: path_or_url")
+            outline = self.index.get_outline(key)
+            if outline is None:
+                return _tool_error(f"Document not found: {key}")
+            return _tool_json(outline)
 
         if name == "list_sources":
             sources = self.index.list_sources()
