@@ -116,6 +116,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ann.add_argument("--source", default="", help="Optional source filter for --list")
     p_ann.add_argument("--json", action="store_true")
 
+    p_links = sub.add_parser("links", help="Extract Markdown links & internal cross-doc paths from an indexed document")
+    p_links.add_argument("path_or_url", help="Relative doc path or original URL")
+    p_links.add_argument("--section", default="", help="Optional heading slug or title filter")
+    p_links.add_argument("--kind", default="", help="Filter kind: external, internal, anchor, other")
+    p_links.add_argument("--query", default="", help="Filter substring across link label/target/domain")
+    p_links.add_argument("--include-images", action="store_true", help="Include Markdown image links ![alt](src)")
+    p_links.add_argument("--max-links", type=int, default=100)
+    p_links.add_argument("--with-annotations", action="store_true")
+    p_links.add_argument("--json", action="store_true")
+
     p_list = sub.add_parser("list", help="List indexed sources or documents")
     p_list.add_argument("--source", default="", help="If set, list docs inside this source")
     p_list.add_argument("--limit", type=int, default=50)
@@ -429,6 +439,30 @@ def main(argv: list[str] | None = None) -> int:
                     print(" | ".join(tbl["headers"]))
                     for row in tbl["rows"]:
                         print(" | ".join(row))
+            return 0
+        if args.command == "links":
+            res = index.links_doc(
+                args.path_or_url,
+                section=args.section,
+                kind=args.kind,
+                query=args.query,
+                include_images=args.include_images,
+                max_links=args.max_links,
+                with_annotation=args.with_annotations,
+            )
+            if res is None:
+                print(f"error: document not found: {args.path_or_url}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                if res.get("section_not_found"):
+                    print(f"error: section not found: {res['section_not_found']}", file=sys.stderr)
+                    return 1
+                print(f"# Links: {res['title']} ({res['total_links']} links)")
+                for item in res["links"]:
+                    dest = item["resolved_path"] or item["target"]
+                    print(f"L{item['line']} [{item['kind']}] {item['label']} -> {dest}")
             return 0
         if args.command == "list":
             if args.source:

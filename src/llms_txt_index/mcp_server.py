@@ -129,6 +129,23 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "links_doc",
+        "description": "Extract Markdown links (external, internal resolved paths, anchors) inside an indexed doc and check if internal targets exist in the index.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
+                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
+                "kind": {"type": "string", "description": "Optional filter: external, internal, anchor, other.", "default": ""},
+                "query": {"type": "string", "description": "Optional substring filter across link label/target/domain.", "default": ""},
+                "include_images": {"type": "boolean", "default": False},
+                "max_links": {"type": "integer", "description": "Max links (1-500, default 100).", "default": 100},
+                "with_annotation": {"type": "boolean", "default": True},
+            },
+            "required": ["path_or_url"],
+        },
+    },
+    {
         "name": "list_sources",
         "description": "List all indexed documentation sources with document counts and URLs.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -254,6 +271,23 @@ class StdioMCPServer:
                 section=str(args.get("section", "")),
                 query=str(args.get("query", "")),
                 max_tables=int(args.get("max_tables", 20) or 20),
+                with_annotation=bool(args.get("with_annotation", True)),
+            )
+            if res is None:
+                return _tool_error(f"Document not found: {key}")
+            return _tool_json(res)
+
+        if name == "links_doc":
+            key = str(args.get("path_or_url", "")).strip()
+            if not key:
+                return _tool_error("Missing required argument: path_or_url")
+            res = self.index.links_doc(
+                key,
+                section=str(args.get("section", "")),
+                kind=str(args.get("kind", "")),
+                query=str(args.get("query", "")),
+                include_images=bool(args.get("include_images", False)),
+                max_links=int(args.get("max_links", 100) or 100),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if res is None:

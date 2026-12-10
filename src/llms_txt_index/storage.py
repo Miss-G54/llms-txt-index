@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from llms_txt_index import notes_store as _ann
+from llms_txt_index.links import extract_links
 from llms_txt_index.outline import extract_outline, grep_markdown, slice_lines, slice_section
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
@@ -459,6 +460,60 @@ class DocsIndex:
             "query": query,
             "total_tables": len(tables),
             "tables": tables,
+        }
+        if ann is not None:
+            res["annotation"] = ann
+        return res
+
+    def links_doc(
+        self,
+        path_or_url: str,
+        *,
+        section: str = "",
+        kind: str = "",
+        query: str = "",
+        include_images: bool = False,
+        max_links: int = 100,
+        with_annotation: bool = False,
+    ) -> dict[str, Any] | None:
+        """Extract Markdown links inside an indexed document and resolve internal cross-doc paths."""
+        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
+        if scoped is None:
+            return None
+        doc, ann, target_text, line_offset, missing_meta = scoped
+        if missing_meta is not None:
+            missing_meta["total_links"] = 0
+            missing_meta["counts_by_kind"] = {}
+            missing_meta["links"] = []
+            return missing_meta
+
+        with closing(self.connect()) as conn:
+            known_paths = {
+                r["path"] for r in conn.execute("SELECT path FROM docs WHERE source = ?", (doc["source"],)).fetchall()
+            }
+        links = extract_links(
+            target_text,
+            doc_path=doc["path"],
+            known_paths=known_paths,
+            kind=kind,
+            query=query,
+            include_images=include_images,
+            line_offset=line_offset,
+            max_links=max_links,
+        )
+        counts: dict[str, int] = {}
+        for item in links:
+            counts[item["kind"]] = counts.get(item["kind"], 0) + 1
+        res: dict[str, Any] = {
+            "path": doc["path"],
+            "source": doc["source"],
+            "url": doc["url"],
+            "title": doc["title"],
+            "kind": kind,
+            "query": query,
+            "total_links": len(links),
+            "counts_by_kind": counts,
+            "links": links,
         }
         if ann is not None:
             res["annotation"] = ann
