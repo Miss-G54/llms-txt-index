@@ -128,3 +128,80 @@ def slice_section(markdown: str, section_query: str) -> dict[str, Any] | None:
         "char_length": matched["char_length"],
         "content": markdown[start:end].rstrip("\n"),
     }
+
+
+def slice_lines(text: str, *, start_line: int = 1, end_line: int = 0) -> dict[str, Any]:
+    """Slice 1-indexed inclusive line range [start_line, end_line] from text."""
+    if not text:
+        return {"line_start": 1, "line_end": 0, "total_lines": 0, "content": ""}
+    lines = text.splitlines()
+    total = len(lines)
+    start = max(1, int(start_line or 1))
+    end = total if not end_line or int(end_line) <= 0 else min(total, int(end_line))
+    if start > total or end < start:
+        return {"line_start": start, "line_end": end, "total_lines": total, "content": ""}
+    sliced = "\n".join(lines[start - 1 : end])
+    return {"line_start": start, "line_end": end, "total_lines": total, "content": sliced}
+
+
+def grep_markdown(
+    text: str,
+    pattern: str,
+    *,
+    regex: bool = False,
+    case_sensitive: bool = False,
+    context_lines: int = 2,
+    max_matches: int = 20,
+    line_offset: int = 0,
+) -> dict[str, Any]:
+    """Search text lines by substring or bounded regex and return matches with context."""
+    pat = str(pattern or "")
+    if not pat:
+        raise ValueError("Search pattern must not be empty")
+    if len(pat) > 200:
+        raise ValueError("Search pattern exceeds 200-character safety cap")
+
+    ctx = max(0, min(int(context_lines if context_lines is not None else 2), 5))
+    cap = max(1, min(int(max_matches or 20), 50))
+    lines = text.splitlines() if text else []
+
+    compiled = None
+    if regex:
+        flags = 0 if case_sensitive else re.IGNORECASE
+        try:
+            compiled = re.compile(pat, flags)
+        except re.error as exc:
+            raise ValueError(f"Invalid regex pattern: {exc}") from exc
+    needle = pat if case_sensitive else pat.lower()
+
+    matched_indices: list[int] = []
+    for idx, line in enumerate(lines):
+        hit = bool(compiled.search(line)) if compiled is not None else (needle in (line if case_sensitive else line.lower()))
+        if hit:
+            matched_indices.append(idx)
+
+    truncated = len(matched_indices) > cap
+    matches: list[dict[str, Any]] = []
+    for idx in matched_indices[:cap]:
+        c_start = max(0, idx - ctx)
+        c_end = min(len(lines) - 1, idx + ctx)
+        context = [
+            {"line": c_idx + 1 + line_offset, "text": lines[c_idx]}
+            for c_idx in range(c_start, c_end + 1)
+        ]
+        matches.append(
+            {
+                "line": idx + 1 + line_offset,
+                "text": lines[idx],
+                "context": context,
+            }
+        )
+
+    return {
+        "pattern": pat,
+        "regex": bool(regex),
+        "case_sensitive": bool(case_sensitive),
+        "total_matches": len(matched_indices),
+        "truncated": truncated,
+        "matches": matches,
+    }

@@ -63,10 +63,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_read = sub.add_parser("read", help="Read full markdown content by path or URL")
     p_read.add_argument("path_or_url", help="Relative path or source URL")
     p_read.add_argument("--section", default="", help="Read only matching heading slug/title")
+    p_read.add_argument("--start-line", type=int, default=0, help="1-indexed start line")
+    p_read.add_argument("--end-line", type=int, default=0, help="1-indexed inclusive end line")
     p_read.add_argument("--offset", type=int, default=0)
     p_read.add_argument("--max-chars", type=int, default=0)
     p_read.add_argument("--with-annotations", action="store_true", help="Include saved note")
     p_read.add_argument("--json", action="store_true")
+
+    p_grep = sub.add_parser("grep", help="Search lines inside an indexed doc (or section)")
+    p_grep.add_argument("path_or_url", help="Relative path or source URL")
+    p_grep.add_argument("pattern", help="Substring or regex pattern")
+    p_grep.add_argument("--section", default="", help="Optional heading slug/title filter")
+    p_grep.add_argument("--regex", action="store_true", help="Treat pattern as regex")
+    p_grep.add_argument("--case-sensitive", action="store_true")
+    p_grep.add_argument("-C", "--context", type=int, default=2, help="Context lines (0-5)")
+    p_grep.add_argument("--max-matches", type=int, default=20)
+    p_grep.add_argument("--with-annotations", action="store_true")
+    p_grep.add_argument("--json", action="store_true")
 
     p_out = sub.add_parser("outline", help="Print Markdown heading outline for an indexed doc")
     p_out.add_argument("path_or_url", help="Relative path or source URL")
@@ -342,6 +355,8 @@ def main(argv: list[str] | None = None) -> int:
                 offset=args.offset,
                 max_chars=args.max_chars,
                 section=args.section,
+                start_line=args.start_line,
+                end_line=args.end_line,
                 with_annotation=args.with_annotations,
             )
             if doc is None:
@@ -358,6 +373,30 @@ def main(argv: list[str] | None = None) -> int:
                 print(doc["content"])
                 if "annotation" in doc:
                     print(f"\n---\n<!-- local annotation -->\n{doc['annotation']['note']}")
+            return 0
+        if args.command == "grep":
+            res = index.grep_doc(
+                args.path_or_url,
+                args.pattern,
+                section=args.section,
+                regex=args.regex,
+                case_sensitive=args.case_sensitive,
+                context_lines=args.context,
+                max_matches=args.max_matches,
+                with_annotation=args.with_annotations,
+            )
+            if res is None:
+                print(f"error: document not found: {args.path_or_url}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                if res.get("section_not_found"):
+                    print(f"error: section not found: {res['section_not_found']}", file=sys.stderr)
+                    return 1
+                print(f"# Grep: {res['title']} ({res['total_matches']} matches)")
+                for m in res["matches"]:
+                    print(f"L{m['line']}: {m['text']}")
             return 0
         if args.command == "list":
             if args.source:

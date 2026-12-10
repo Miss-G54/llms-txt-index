@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from llms_txt_index import notes_store as _ann
-from llms_txt_index.outline import extract_outline, slice_section
+from llms_txt_index.outline import extract_outline, grep_markdown, slice_lines, slice_section
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
 
@@ -273,21 +273,32 @@ class DocsIndex:
                     h["annotation"] = ann_map[h["path"]]
         return hits
 
-    def get_outline(self, path_or_url: str) -> dict[str, Any] | None:
+    def _fetch_doc_row(
+        self, path_or_url: str, *, with_annotation: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
         with closing(self.connect()) as conn:
             row = conn.execute(
-                "SELECT path, source, url, title, content FROM docs WHERE path = ? OR url = ? LIMIT 1",
+                "SELECT path, source, url, title, section, summary, content, updated_at "
+                "FROM docs WHERE path = ? OR url = ? LIMIT 1",
                 (path_or_url, path_or_url),
             ).fetchone()
-        if not row:
+            if not row:
+                return None
+            ann = _ann.get_annotation(conn, row["path"]) if with_annotation else None
+        return dict(row), ann
+
+    def get_outline(self, path_or_url: str) -> dict[str, Any] | None:
+        fetched = self._fetch_doc_row(path_or_url)
+        if fetched is None:
             return None
-        headings = extract_outline(row["content"])
+        doc, _ = fetched
+        headings = extract_outline(doc["content"])
         return {
-            "path": row["path"],
-            "source": row["source"],
-            "url": row["url"],
-            "title": row["title"],
-            "total_chars": len(row["content"]),
+            "path": doc["path"],
+            "source": doc["source"],
+            "url": doc["url"],
+            "title": doc["title"],
+            "total_chars": len(doc["content"]),
             "heading_count": len(headings),
             "headings": headings,
         }
@@ -299,18 +310,14 @@ class DocsIndex:
         max_chars: int = 0,
         *,
         section: str = "",
+        start_line: int = 0,
+        end_line: int = 0,
         with_annotation: bool = False,
     ) -> dict[str, Any] | None:
-        with closing(self.connect()) as conn:
-            row = conn.execute(
-                "SELECT path, source, url, title, section, summary, content, updated_at "
-                "FROM docs WHERE path = ? OR url = ? LIMIT 1",
-                (path_or_url, path_or_url),
-            ).fetchone()
-            ann = _ann.get_annotation(conn, row["path"]) if (row and with_annotation) else None
-        if not row:
+        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
+        if fetched is None:
             return None
-        doc = dict(row)
+        doc, ann = fetched
         raw_content = doc["content"]
         sec_query = (section or "").strip()
         if sec_query:
@@ -328,12 +335,16 @@ class DocsIndex:
             doc["matched_section"] = {k: v for k, v in matched.items() if k != "content"}
             raw_content = matched["content"]
 
+        if (start_line and int(start_line) > 0) or (end_line and int(end_line) > 0):
+            ls = slice_lines(raw_content, start_line=int(start_line or 1), end_line=int(end_line or 0))
+            raw_content = ls["content"]
+            doc["line_start"] = ls["line_start"]
+            doc["line_end"] = ls["line_end"]
+            doc["total_lines"] = ls["total_lines"]
+
         full_len = len(raw_content)
         start = max(0, int(offset or 0))
-        if max_chars and max_chars > 0:
-            chunk = raw_content[start : start + max_chars]
-        else:
-            chunk = raw_content[start:]
+        chunk = raw_content[start : start + max_chars] if (max_chars and max_chars > 0) else raw_content[start:]
         doc["content"] = chunk
         doc["total_chars"] = full_len
         doc["offset"] = start
@@ -341,6 +352,58 @@ class DocsIndex:
         if ann is not None:
             doc["annotation"] = ann
         return doc
+
+    def grep_doc(
+        self,
+        path_or_url: str,
+        pattern: str,
+        *,
+        section: str = "",
+        regex: bool = False,
+        case_sensitive: bool = False,
+        context_lines: int = 2,
+        max_matches: int = 20,
+        with_annotation: bool = False,
+    ) -> dict[str, Any] | None:
+        """Grep inside an indexed document (or section) with line numbers and context."""
+        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
+        if fetched is None:
+            return None
+        doc, ann = fetched
+        target_text = doc["content"]
+        line_offset = 0
+        sec_query = (section or "").strip()
+        if sec_query:
+            matched = slice_section(target_text, sec_query)
+            if matched is None:
+                return {
+                    "path": doc["path"],
+                    "source": doc["source"],
+                    "title": doc["title"],
+                    "section_not_found": sec_query,
+                    "available_sections": [h["slug"] for h in extract_outline(target_text)],
+                    "total_matches": 0,
+                    "matches": [],
+                }
+            target_text = matched["content"]
+            line_offset = matched["line_start"] - 1
+
+        res = grep_markdown(
+            target_text,
+            pattern,
+            regex=regex,
+            case_sensitive=case_sensitive,
+            context_lines=context_lines,
+            max_matches=max_matches,
+            line_offset=line_offset,
+        )
+        res["path"] = doc["path"]
+        res["source"] = doc["source"]
+        res["url"] = doc["url"]
+        res["title"] = doc["title"]
+        if ann is not None:
+            res["annotation"] = ann
+        return res
 
     def set_annotation(
         self,

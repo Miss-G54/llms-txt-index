@@ -52,6 +52,16 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "description": "Optional heading slug, title, or substring (from outline_doc) to read only that section.",
                     "default": "",
                 },
+                "start_line": {
+                    "type": "integer",
+                    "description": "Optional 1-indexed start line to slice.",
+                    "default": 0,
+                },
+                "end_line": {
+                    "type": "integer",
+                    "description": "Optional 1-indexed inclusive end line (0 = until end).",
+                    "default": 0,
+                },
                 "offset": {
                     "type": "integer",
                     "description": "Character offset for pagination (default 0).",
@@ -83,6 +93,24 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 },
             },
             "required": ["path_or_url"],
+        },
+    },
+    {
+        "name": "grep_doc",
+        "description": "Search lines inside an indexed doc (or section) by substring or bounded regex with surrounding context.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
+                "pattern": {"type": "string", "description": "Substring or regex pattern (<=200 chars)."},
+                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
+                "regex": {"type": "boolean", "description": "Treat pattern as regex (default false).", "default": False},
+                "case_sensitive": {"type": "boolean", "default": False},
+                "context_lines": {"type": "integer", "description": "Context lines around match (0-5, default 2).", "default": 2},
+                "max_matches": {"type": "integer", "description": "Max matches (1-50, default 20).", "default": 20},
+                "with_annotation": {"type": "boolean", "default": True},
+            },
+            "required": ["path_or_url", "pattern"],
         },
     },
     {
@@ -172,11 +200,35 @@ class StdioMCPServer:
                 offset=int(args.get("offset", 0) or 0),
                 max_chars=int(args.get("max_chars", 8000) or 8000),
                 section=str(args.get("section", "")),
+                start_line=int(args.get("start_line", 0) or 0),
+                end_line=int(args.get("end_line", 0) or 0),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if doc is None:
                 return _tool_error(f"Document not found: {key}")
             return _tool_json(doc)
+
+        if name == "grep_doc":
+            key = str(args.get("path_or_url", "")).strip()
+            pattern = str(args.get("pattern", "")).strip()
+            if not key or not pattern:
+                return _tool_error("Missing required arguments: path_or_url and pattern")
+            try:
+                res = self.index.grep_doc(
+                    key,
+                    pattern,
+                    section=str(args.get("section", "")),
+                    regex=bool(args.get("regex", False)),
+                    case_sensitive=bool(args.get("case_sensitive", False)),
+                    context_lines=int(args.get("context_lines", 2) if args.get("context_lines") is not None else 2),
+                    max_matches=int(args.get("max_matches", 20) or 20),
+                    with_annotation=bool(args.get("with_annotation", True)),
+                )
+            except ValueError as exc:
+                return _tool_error(str(exc))
+            if res is None:
+                return _tool_error(f"Document not found: {key}")
+            return _tool_json(res)
 
         if name == "outline_doc":
             key = str(args.get("path_or_url", "")).strip()
