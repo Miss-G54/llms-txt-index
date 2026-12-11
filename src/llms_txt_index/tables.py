@@ -2,46 +2,100 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
-_SEPARATOR_CELL_RE = re.compile(r"^:?-{1,}:?$")
+from llms_txt_index.links import _FENCE_RE, _step_fence
 
 
-def parse_gfm_row(line: str) -> list[str] | None:
-    """Parse one pipe-delimited GFM row into trimmed cells, preserving escaped pipes."""
+def _has_closing_backticks(text: str, pos: int, count: int) -> bool:
+    """Return True if an exact run of `count` backticks closes a code span later in `text`."""
+    n = len(text)
+    i = pos
+    while i < n:
+        if text[i] == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            if j - i == count:
+                return True
+            i = j
+            continue
+        i += 1
+    return False
+
+
+def _unescaped_ends_with_pipe(text: str) -> bool:
+    if not text.endswith("|"):
+        return False
+    prefix = text[:-1]
+    return (len(prefix) - len(prefix.rstrip("\\"))) % 2 == 0
+
+
+def parse_gfm_row(line: str, *, require_outer_pipes: bool = True) -> list[str] | None:
+    """Parse a pipe-delimited GFM row, keeping escaped pipes and inline-code pipes intact."""
     stripped = line.strip()
-    if not stripped.startswith("|") or not stripped.endswith("|") or len(stripped) < 2:
+    if "|" not in stripped:
         return None
-    suffix = stripped[:-1]
-    if (len(suffix) - len(suffix.rstrip("\\"))) % 2 != 0:
-        return None
+    if require_outer_pipes:
+        if not stripped.startswith("|") or not _unescaped_ends_with_pipe(stripped) or len(stripped) < 2:
+            return None
+        core = stripped[1:-1]
+    else:
+        core = stripped.removeprefix("|")
+        if _unescaped_ends_with_pipe(core):
+            core = core[:-1]
 
     cells: list[str] = []
     current: list[str] = []
     backslashes = 0
-    for ch in stripped[1:-1]:
-        if ch == "|" and backslashes % 2 == 0:
+    bt_len = 0
+    i = 0
+    n = len(core)
+    while i < n:
+        ch = core[i]
+        if ch == "`" and backslashes % 2 == 0:
+            j = i
+            while j < n and core[j] == "`":
+                j += 1
+            run = j - i
+            if bt_len == 0 and _has_closing_backticks(core, j, run):
+                bt_len = run
+            elif bt_len == run:
+                bt_len = 0
+            current.extend(core[i:j])
+            backslashes = 0
+            i = j
+            continue
+        if ch == "|" and bt_len == 0 and backslashes % 2 == 0:
             cells.append("".join(current).strip())
             current = []
             backslashes = 0
+            i += 1
             continue
-        if ch == "|" and backslashes % 2 == 1 and current and current[-1] == "\\":
+        if ch == "|" and bt_len == 0 and backslashes % 2 == 1 and current and current[-1] == "\\":
             current[-1] = "|"
             backslashes = 0
+            i += 1
             continue
         current.append(ch)
         backslashes = backslashes + 1 if ch == "\\" else 0
+        i += 1
     cells.append("".join(current).strip())
     return cells
 
 
-def _is_separator_row(line: str, expected_cols: int) -> bool:
-    cells = parse_gfm_row(line)
+def _is_separator_row(line: str, expected_cols: int, *, require_outer_pipes: bool = False) -> bool:
+    cells = parse_gfm_row(line, require_outer_pipes=require_outer_pipes)
     if not cells or len(cells) != expected_cols:
         return False
-    return all(_SEPARATOR_CELL_RE.match(cell.replace(" ", "")) for cell in cells)
+    for cell in cells:
+        compact = cell.replace(" ", "")
+        if not compact:
+            return False
+        inner = compact.lstrip(":").rstrip(":")
+        if not inner or set(inner) != {"-"}:
+            return False
+    return True
 
 
 def _normalize_row(row: list[str], col_count: int) -> list[str]:
@@ -67,7 +121,6 @@ def extract_tables(
     lines = markdown.splitlines()
 
     tables: list[dict[str, Any]] = []
-    in_fence = False
     fence_char = ""
     fence_len = 0
     idx = 0
@@ -75,22 +128,13 @@ def extract_tables(
 
     while idx < total:
         line = lines[idx]
-        fence_m = _FENCE_RE.match(line)
-        if fence_m:
-            marker = fence_m.group(1)
-            if not in_fence:
-                in_fence, fence_char, fence_len = True, marker[0], len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
-                in_fence, fence_char, fence_len = False, "", 0
+        inside, fence_char, fence_len = _step_fence(line, fence_char, fence_len)
+        if inside or idx + 1 >= total:
             idx += 1
             continue
 
-        if in_fence or idx + 1 >= total:
-            idx += 1
-            continue
-
-        headers = parse_gfm_row(line)
-        if not headers or not _is_separator_row(lines[idx + 1], len(headers)):
+        headers = parse_gfm_row(line, require_outer_pipes=False)
+        if not headers or not _is_separator_row(lines[idx + 1], len(headers), require_outer_pipes=False):
             idx += 1
             continue
 
@@ -99,9 +143,9 @@ def extract_tables(
         raw_rows: list[list[str]] = []
         while idx < total:
             cur_line = lines[idx]
-            if _FENCE_RE.match(cur_line):
+            if _FENCE_RE.match(cur_line) or not cur_line.strip():
                 break
-            parsed = parse_gfm_row(cur_line)
+            parsed = parse_gfm_row(cur_line, require_outer_pipes=False)
             if parsed is None:
                 break
             raw_rows.append(_normalize_row(parsed, len(headers)))
