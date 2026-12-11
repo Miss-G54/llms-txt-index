@@ -8,11 +8,47 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
-_INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
 _REF_DEF_RE = re.compile(
     r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>\n]+)>|(\S+))"
     r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$"
 )
+
+
+def _mask_inline_code(line: str) -> str:
+    """Replace CommonMark single/multi-backtick inline code spans with spaces."""
+    if "`" not in line:
+        return line
+    out = list(line)
+    n = len(line)
+    i = 0
+    while i < n:
+        if line[i] == "\\":
+            i += 2
+            continue
+        if line[i] != "`":
+            i += 1
+            continue
+        tick_start = i
+        while i < n and line[i] == "`":
+            i += 1
+        tick_len = i - tick_start
+        j = i
+        matched_end = -1
+        while j < n:
+            if line[j] == "`":
+                close_start = j
+                while j < n and line[j] == "`":
+                    j += 1
+                if j - close_start == tick_len:
+                    matched_end = j
+                    break
+            else:
+                j += 1
+        if matched_end != -1:
+            for k in range(tick_start, matched_end):
+                out[k] = " "
+            i = matched_end
+    return "".join(out)
 
 
 def _step_fence(line: str, fence_char: str, fence_len: int) -> tuple[bool, str, int]:
@@ -59,7 +95,7 @@ def _resolve_doc_target(raw_path: str, doc_path: str) -> str:
         base_dir = posixpath.dirname(doc_path.strip("/")) if doc_path else ""
         joined = f"{base_dir}/{clean}" if base_dir else clean
         norm = posixpath.normpath(joined)
-    if norm == ".":
+    if norm in (".", "..") or norm.startswith("../"):
         return ""
     return norm.lstrip("/")
 
@@ -78,7 +114,7 @@ def _classify_link(
     scheme = parsed.scheme.lower()
     fragment = unquote(parsed.fragment)
 
-    if scheme in ("http", "https"):
+    if scheme in ("http", "https") or (not scheme and parsed.netloc):
         return {
             "target": target,
             "kind": "external",
@@ -94,7 +130,7 @@ def _classify_link(
             "resolved_path": "",
             "fragment": fragment,
         }
-    if not parsed.path and fragment:
+    if not parsed.path and (fragment or parsed.query):
         return {
             "target": target,
             "kind": "anchor",
@@ -118,14 +154,17 @@ def _classify_link(
 
 def _find_closing_bracket(line: str, start: int) -> int:
     i = start
+    depth = 1
     while i < len(line):
         if line[i] == "\\":
             i += 2
             continue
         if line[i] == "[":
-            return -1
-        if line[i] == "]":
-            return i
+            depth += 1
+        elif line[i] == "]":
+            depth -= 1
+            if depth == 0:
+                return i
         i += 1
     return -1
 
@@ -169,10 +208,10 @@ def _parse_inline_dest(line: str, paren_open: int) -> tuple[str, int] | None:
         j += 1
     if j < n and line[j] == ")":
         return target, j + 1
-    if j < n and line[j] in ('"', "'"):
-        q = line[j]
+    if j < n and line[j] in ('"', "'", "("):
+        close_q = ")" if line[j] == "(" else line[j]
         j += 1
-        while j < n and line[j] != q:
+        while j < n and line[j] != close_q:
             j += 2 if line[j] == "\\" else 1
         if j >= n:
             return None
@@ -184,8 +223,9 @@ def _parse_inline_dest(line: str, paren_open: int) -> tuple[str, int] | None:
     return None
 
 
-def _iter_line_links(line: str, ref_defs: dict[str, str]) -> list[tuple[bool, str, str]]:
+def _iter_line_links(line: str, ref_defs: dict[str, str], orig_line: str = "") -> list[tuple[bool, str, str]]:
     """Yield (is_image, label, raw_target) tuples from one Markdown line."""
+    src_line = orig_line or line
     out: list[tuple[bool, str, str]] = []
     n = len(line)
     i = 0
@@ -202,7 +242,7 @@ def _iter_line_links(line: str, ref_defs: dict[str, str]) -> list[tuple[bool, st
         if close_label == -1:
             i = bracket_start + 1
             continue
-        label = line[bracket_start + 1 : close_label].strip()
+        label = src_line[bracket_start + 1 : close_label].strip()
         nxt = close_label + 1
         if nxt < n and line[nxt] == "(":
             parsed = _parse_inline_dest(line, nxt)
@@ -214,11 +254,15 @@ def _iter_line_links(line: str, ref_defs: dict[str, str]) -> list[tuple[bool, st
         elif nxt < n and line[nxt] == "[":
             close_ref = _find_closing_bracket(line, nxt + 1)
             if close_ref != -1:
-                ref_key = (line[nxt + 1 : close_ref].strip() or label).lower()
+                ref_key = (src_line[nxt + 1 : close_ref].strip() or label).lower()
                 if ref_key in ref_defs:
                     out.append((is_image, label, ref_defs[ref_key]))
                     i = close_ref + 1
                     continue
+        elif label.lower() in ref_defs:
+            out.append((is_image, label, ref_defs[label.lower()]))
+            i = close_label + 1
+            continue
         i = close_label + 1
     return out
 
@@ -252,8 +296,8 @@ def extract_links(
         if inside or _REF_DEF_RE.match(line):
             continue
 
-        masked = _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
-        for is_image, label, raw_target in _iter_line_links(masked, resolved_defs):
+        masked = _mask_inline_code(line)
+        for is_image, label, raw_target in _iter_line_links(masked, resolved_defs, orig_line=line):
             if is_image and not include_images:
                 continue
             meta = _classify_link(raw_target, doc_path=doc_path, known_paths=known_paths)
