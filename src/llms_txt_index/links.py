@@ -9,7 +9,42 @@ from urllib.parse import unquote, urlsplit
 
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
-_MD_LINK_RE = re.compile(r"(!?)\[([^\]]*)\]\(([^\s)]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)")
+_REF_DEF_RE = re.compile(
+    r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>\n]+)>|(\S+))"
+    r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$"
+)
+
+
+def _step_fence(line: str, fence_char: str, fence_len: int) -> tuple[bool, str, int]:
+    """Track CommonMark code fences; returns (inside_fence, new_char, new_len)."""
+    fence_m = _FENCE_RE.match(line)
+    if fence_m:
+        marker = fence_m.group(1)
+        ch, length = marker[0], len(marker)
+        if not fence_char:
+            return True, ch, length
+        stripped = line.strip()
+        if ch == fence_char and length >= fence_len and stripped == ch * len(stripped):
+            return True, "", 0
+    return bool(fence_char), fence_char, fence_len
+
+
+def collect_reference_defs(markdown: str) -> dict[str, str]:
+    """Collect `[id]: target` reference-link definitions outside fenced code blocks."""
+    defs: dict[str, str] = {}
+    fence_char = ""
+    fence_len = 0
+    for line in markdown.splitlines():
+        inside, fence_char, fence_len = _step_fence(line, fence_char, fence_len)
+        if inside:
+            continue
+        m = _REF_DEF_RE.match(line)
+        if m:
+            ref_id = m.group(1).strip().lower()
+            target = (m.group(2) if m.group(2) is not None else m.group(3) or "").strip()
+            if ref_id and target and ref_id not in defs:
+                defs[ref_id] = target
+    return defs
 
 
 def _resolve_doc_target(raw_path: str, doc_path: str) -> str:
@@ -79,47 +114,146 @@ def _classify_link(
     return info
 
 
+def _find_closing_bracket(line: str, start: int) -> int:
+    i = start
+    while i < len(line):
+        if line[i] == "\\":
+            i += 2
+            continue
+        if line[i] == "[":
+            return -1
+        if line[i] == "]":
+            return i
+        i += 1
+    return -1
+
+
+def _parse_inline_dest(line: str, paren_open: int) -> tuple[str, int] | None:
+    """Parse `(dest "optional title")` with balanced parens or `<spaced dest>`."""
+    n = len(line)
+    i = paren_open + 1
+    while i < n and line[i] in (" ", "\t"):
+        i += 1
+    if i >= n:
+        return None
+    if line[i] == "<":
+        end_ang = line.find(">", i + 1)
+        if end_ang == -1:
+            return None
+        target = line[i : end_ang + 1]
+        j = end_ang + 1
+    else:
+        j = i
+        depth = 0
+        while j < n:
+            ch = line[j]
+            if ch == "\\":
+                j += 2
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    return line[i:j], j + 1
+                depth -= 1
+            elif ch in (" ", "\t") and depth == 0:
+                break
+            j += 1
+        target = line[i:j]
+
+    if not target:
+        return None
+    while j < n and line[j] in (" ", "\t"):
+        j += 1
+    if j < n and line[j] == ")":
+        return target, j + 1
+    if j < n and line[j] in ('"', "'"):
+        q = line[j]
+        j += 1
+        while j < n and line[j] != q:
+            j += 2 if line[j] == "\\" else 1
+        if j >= n:
+            return None
+        j += 1
+        while j < n and line[j] in (" ", "\t"):
+            j += 1
+        if j < n and line[j] == ")":
+            return target, j + 1
+    return None
+
+
+def _iter_line_links(line: str, ref_defs: dict[str, str]) -> list[tuple[bool, str, str]]:
+    """Yield (is_image, label, raw_target) tuples from one Markdown line."""
+    out: list[tuple[bool, str, str]] = []
+    n = len(line)
+    i = 0
+    while i < n:
+        if line[i] == "\\":
+            i += 2
+            continue
+        is_image = line[i] == "!" and i + 1 < n and line[i + 1] == "["
+        bracket_start = i + 1 if is_image else i
+        if line[bracket_start] != "[":
+            i += 1
+            continue
+        close_label = _find_closing_bracket(line, bracket_start + 1)
+        if close_label == -1:
+            i = bracket_start + 1
+            continue
+        label = line[bracket_start + 1 : close_label].strip()
+        nxt = close_label + 1
+        if nxt < n and line[nxt] == "(":
+            parsed = _parse_inline_dest(line, nxt)
+            if parsed is not None:
+                raw_target, after = parsed
+                out.append((is_image, label, raw_target))
+                i = after
+                continue
+        elif nxt < n and line[nxt] == "[":
+            close_ref = _find_closing_bracket(line, nxt + 1)
+            if close_ref != -1:
+                ref_key = (line[nxt + 1 : close_ref].strip() or label).lower()
+                if ref_key in ref_defs:
+                    out.append((is_image, label, ref_defs[ref_key]))
+                    i = close_ref + 1
+                    continue
+        i = close_label + 1
+    return out
+
+
 def extract_links(
     markdown: str,
     *,
     doc_path: str = "",
     known_paths: set[str] | None = None,
+    ref_defs: dict[str, str] | None = None,
     kind: str = "",
     query: str = "",
     include_images: bool = False,
     line_offset: int = 0,
     max_links: int = 100,
 ) -> list[dict[str, Any]]:
-    """Extract Markdown links outside code fences and inline code spans."""
+    """Extract Markdown links (inline, balanced-paren, <spaced>, and [label][ref]) outside code."""
     kind_filter = kind.strip().lower()
     if kind_filter == "all":
         kind_filter = ""
     q_low = query.strip().lower()
     cap = max(1, min(int(max_links or 100), 500))
+    resolved_defs = ref_defs if ref_defs is not None else collect_reference_defs(markdown)
 
     links: list[dict[str, Any]] = []
     fence_char = ""
     fence_len = 0
 
     for idx, line in enumerate(markdown.splitlines(), start=1):
-        fence_m = _FENCE_RE.match(line)
-        if fence_m:
-            marker = fence_m.group(1)
-            if not fence_char:
-                fence_char, fence_len = marker[0], len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
-                fence_char, fence_len = "", 0
-            continue
-        if fence_char:
+        inside, fence_char, fence_len = _step_fence(line, fence_char, fence_len)
+        if inside or _REF_DEF_RE.match(line):
             continue
 
-        masked = _INLINE_CODE_RE.sub(" ", line)
-        for match in _MD_LINK_RE.finditer(masked):
-            is_image = bool(match.group(1))
+        masked = _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
+        for is_image, label, raw_target in _iter_line_links(masked, resolved_defs):
             if is_image and not include_images:
                 continue
-            label = match.group(2).strip()
-            raw_target = match.group(3).strip()
             meta = _classify_link(raw_target, doc_path=doc_path, known_paths=known_paths)
 
             if kind_filter and meta["kind"] != kind_filter:

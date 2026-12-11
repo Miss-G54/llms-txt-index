@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from llms_txt_index import notes_store as _ann
-from llms_txt_index.links import extract_links
+from llms_txt_index.links import collect_reference_defs, extract_links
 from llms_txt_index.outline import extract_outline, grep_markdown, slice_lines, slice_section
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
@@ -496,6 +496,7 @@ class DocsIndex:
             target_text,
             doc_path=doc["path"],
             known_paths=known_paths,
+            ref_defs=collect_reference_defs(doc["content"]),
             kind=kind,
             query=query,
             include_images=include_images,
