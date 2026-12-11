@@ -8,12 +8,18 @@ from typing import Any
 from llms_txt_index.outline import _ATX_HEADING_RE, slugify_heading
 
 _FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_INFO_LANG_SPLIT_RE = re.compile(r"[\s:{,;]+")
 _LANG_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"py", "python", "python3"}),
     frozenset({"js", "javascript"}),
     frozenset({"ts", "typescript"}),
-    frozenset({"sh", "bash", "zsh", "shell"}),
+    frozenset({"sh", "bash", "zsh", "shell", "console"}),
     frozenset({"rs", "rust"}),
+    frozenset({"go", "golang"}),
+    frozenset({"rb", "ruby"}),
+    frozenset({"kt", "kotlin"}),
+    frozenset({"cs", "csharp"}),
+    frozenset({"cpp", "c++"}),
     frozenset({"yml", "yaml"}),
 )
 
@@ -103,7 +109,7 @@ def extract_code_blocks(
                 fence_char, fence_len = marker[0], len(marker)
                 open_line = abs_line
                 open_info = info_raw
-                open_lang = info_raw.split()[0].lower() if info_raw else ""
+                open_lang = _INFO_LANG_SPLIT_RE.split(info_raw, maxsplit=1)[0].lower() if info_raw else ""
                 open_section = cur_section
                 open_slug = cur_slug
                 buf = []

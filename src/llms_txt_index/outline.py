@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _SLUG_STRIP_RE = re.compile(r"[^\w\s-]", re.UNICODE)
 _SLUG_SEP_RE = re.compile(r"[\s_-]+")
@@ -36,12 +36,17 @@ def extract_outline(markdown: str) -> list[dict[str, Any]]:
         if m_fence:
             marker = m_fence.group(1)
             ch, length = marker[0], len(marker)
+            rest = line_no_nl[m_fence.end() :]
             if not fence_char:
-                fence_char, fence_len = ch, length
-            elif ch == fence_char and length >= fence_len and line_no_nl.strip() == ch * len(line_no_nl.strip()):
+                if ch == "`" and "`" in rest:
+                    m_fence = None
+                else:
+                    fence_char, fence_len = ch, length
+            elif ch == fence_char and length >= fence_len and not rest.strip():
                 fence_char, fence_len = "", 0
-            char_pos += len(raw_line)
-            continue
+            if m_fence is not None:
+                char_pos += len(raw_line)
+                continue
 
         if not fence_char:
             m_head = _ATX_HEADING_RE.match(line_no_nl)
