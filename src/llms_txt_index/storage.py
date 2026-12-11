@@ -14,6 +14,7 @@ from llms_txt_index.links import extract_links
 from llms_txt_index.outline import extract_outline, grep_markdown, slice_lines, slice_section
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
+from llms_txt_index.snippets import extract_code_blocks
 from llms_txt_index.tables import extract_tables
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "llms-txt-index" / "docs.db"
@@ -514,6 +515,53 @@ class DocsIndex:
             "total_links": len(links),
             "counts_by_kind": counts,
             "links": links,
+        }
+        if ann is not None:
+            res["annotation"] = ann
+        return res
+
+    def snippets_doc(
+        self,
+        path_or_url: str,
+        *,
+        section: str = "",
+        lang: str = "",
+        query: str = "",
+        max_snippets: int = 50,
+        with_annotation: bool = False,
+    ) -> dict[str, Any] | None:
+        """Extract fenced code snippets from an indexed document."""
+        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
+        if scoped is None:
+            return None
+        doc, ann, target_text, line_offset, missing_meta = scoped
+        if missing_meta is not None:
+            missing_meta["total_snippets"] = 0
+            missing_meta["counts_by_lang"] = {}
+            missing_meta["snippets"] = []
+            return missing_meta
+
+        snippets = extract_code_blocks(
+            target_text,
+            lang=lang,
+            query=query,
+            line_offset=line_offset,
+            max_snippets=max_snippets,
+        )
+        counts: dict[str, int] = {}
+        for item in snippets:
+            key_lang = item["lang"] or "plain"
+            counts[key_lang] = counts.get(key_lang, 0) + 1
+        res: dict[str, Any] = {
+            "path": doc["path"],
+            "source": doc["source"],
+            "url": doc["url"],
+            "title": doc["title"],
+            "lang": lang,
+            "query": query,
+            "total_snippets": len(snippets),
+            "counts_by_lang": counts,
+            "snippets": snippets,
         }
         if ann is not None:
             res["annotation"] = ann

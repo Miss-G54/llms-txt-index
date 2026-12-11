@@ -146,6 +146,22 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "snippets_doc",
+        "description": "Extract fenced code snippets from an indexed doc, filtered by section, language, or substring query.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
+                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
+                "lang": {"type": "string", "description": "Optional language filter (e.g., python, bash, rust).", "default": ""},
+                "query": {"type": "string", "description": "Optional substring filter across snippet code, info, or section.", "default": ""},
+                "max_snippets": {"type": "integer", "description": "Max snippets (1-200, default 50).", "default": 50},
+                "with_annotation": {"type": "boolean", "default": True},
+            },
+            "required": ["path_or_url"],
+        },
+    },
+    {
         "name": "list_sources",
         "description": "List all indexed documentation sources with document counts and URLs.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -288,6 +304,22 @@ class StdioMCPServer:
                 query=str(args.get("query", "")),
                 include_images=bool(args.get("include_images", False)),
                 max_links=int(args.get("max_links", 100) or 100),
+                with_annotation=bool(args.get("with_annotation", True)),
+            )
+            if res is None:
+                return _tool_error(f"Document not found: {key}")
+            return _tool_json(res)
+
+        if name == "snippets_doc":
+            key = str(args.get("path_or_url", "")).strip()
+            if not key:
+                return _tool_error("Missing required argument: path_or_url")
+            res = self.index.snippets_doc(
+                key,
+                section=str(args.get("section", "")),
+                lang=str(args.get("lang", "")),
+                query=str(args.get("query", "")),
+                max_snippets=int(args.get("max_snippets", 50) or 50),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if res is None:

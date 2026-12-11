@@ -126,6 +126,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_links.add_argument("--with-annotations", action="store_true")
     p_links.add_argument("--json", action="store_true")
 
+    p_snip = sub.add_parser("snippets", help="Extract fenced code blocks from an indexed document")
+    p_snip.add_argument("path_or_url", help="Relative doc path or original URL")
+    p_snip.add_argument("--section", default="", help="Optional heading slug or title filter")
+    p_snip.add_argument("--lang", default="", help="Optional language filter (e.g. python, bash)")
+    p_snip.add_argument("--query", default="", help="Filter substring across snippet code/info/section")
+    p_snip.add_argument("--max-snippets", type=int, default=50)
+    p_snip.add_argument("--with-annotations", action="store_true")
+    p_snip.add_argument("--json", action="store_true")
+
     p_list = sub.add_parser("list", help="List indexed sources or documents")
     p_list.add_argument("--source", default="", help="If set, list docs inside this source")
     p_list.add_argument("--limit", type=int, default=50)
@@ -463,6 +472,31 @@ def main(argv: list[str] | None = None) -> int:
                 for item in res["links"]:
                     dest = item["resolved_path"] or item["target"]
                     print(f"L{item['line']} [{item['kind']}] {item['label']} -> {dest}")
+            return 0
+        if args.command == "snippets":
+            res = index.snippets_doc(
+                args.path_or_url,
+                section=args.section,
+                lang=args.lang,
+                query=args.query,
+                max_snippets=args.max_snippets,
+                with_annotation=args.with_annotations,
+            )
+            if res is None:
+                print(f"error: document not found: {args.path_or_url}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                if res.get("section_not_found"):
+                    print(f"error: section not found: {res['section_not_found']}", file=sys.stderr)
+                    return 1
+                print(f"# Snippets: {res['title']} ({res['total_snippets']} snippets)")
+                for item in res["snippets"]:
+                    lbl = item["lang"] or "plain"
+                    sec = f" [{item['section']}]" if item["section"] else ""
+                    print(f"\n## Snippet {item['index']} ({lbl}, L{item['line_start']}-L{item['line_end']}){sec}")
+                    print(item["code"])
             return 0
         if args.command == "list":
             if args.source:
