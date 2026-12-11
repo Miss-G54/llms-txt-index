@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
+from llms_txt_index.links import _step_fence
+
 _TOC_ITEM_RE = re.compile(
     r"^\s*[-*]\s+\[([^\]]+)\]\(([^)\s]+)\)(?:\s*:\s*(.*))?\s*$"
 )
@@ -15,7 +17,7 @@ _SOURCE_META_RE = re.compile(
 )
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _TAG_LINE_RE = re.compile(r"^\s*</?[A-Za-z][^>]*>\s*$")
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))+\)")
 _VERSION_SEG_RE = re.compile(r"^(?:v\d+\.\d+[^/]*|main|master|latest|en)$")
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 
@@ -82,20 +84,12 @@ def extract_summary(markdown: str, max_len: int = 260) -> str:
             idx += 1
         idx += 1
 
-    in_fence = False
     fence_char = ""
     fence_len = 0
     for raw in lines[idx:]:
+        inside, fence_char, fence_len = _step_fence(raw, fence_char, fence_len)
         s = raw.strip()
-        fm = _FENCE_RE.match(s)
-        if fm:
-            tok = fm.group(1)
-            if not in_fence:
-                in_fence, fence_char, fence_len = True, tok[0], len(tok)
-            elif tok[0] == fence_char and len(tok) >= fence_len:
-                in_fence = False
-            continue
-        if in_fence or not s:
+        if inside or not s:
             continue
         if s.startswith(("#", ">", "|", "-", "*", "![", "```", "~~~")) or _TAG_LINE_RE.match(s):
             continue
@@ -103,7 +97,7 @@ def extract_summary(markdown: str, max_len: int = 260) -> str:
             continue
         if len(s) < 16:
             continue
-        s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+        s = _MD_LINK_RE.sub(r"\1", s)
         s = re.sub(r"\s+", " ", s).strip()
         return s[:max_len]
     return ""
@@ -119,15 +113,14 @@ def parse_llms_txt(text: str, base_url: str = "") -> tuple[str, str, list[TocEnt
     entries: list[TocEntry] = []
     seen_urls: set[str] = set()
     section = ""
-    in_fence = False
+    fence_char = ""
+    fence_len = 0
 
     for raw in text.splitlines():
+        inside, fence_char, fence_len = _step_fence(raw, fence_char, fence_len)
+        if inside:
+            continue
         s = raw.strip()
-        if _FENCE_RE.match(s):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
         if not site_title and s.startswith("# ") and not s.startswith("## "):
             site_title = s[2:].strip()
             continue
@@ -210,7 +203,6 @@ def split_llms_full(
 
     # Marker tuple: (heading_line_idx, body_start_idx, title, url)
     markers: list[tuple[int, int, str, str]] = []
-    in_fence = False
     fence_char = ""
     fence_len = 0
 
@@ -224,37 +216,25 @@ def split_llms_full(
                 url, body_start = found
                 if url in toc_by_url:
                     # Official TOC boundary recovers cleanly from unclosed upstream fences.
-                    in_fence = False
+                    fence_char, fence_len = "", 0
                     markers.append((i, body_start, title, url))
                     continue
-                if not in_fence:
+                if not fence_char:
                     markers.append((i, body_start, title, url))
                     continue
 
-        fm = _FENCE_RE.match(line)
-        if fm:
-            tok = fm.group(1)
-            if not in_fence:
-                in_fence, fence_char, fence_len = True, tok[0], len(tok)
-            elif tok[0] == fence_char and len(tok) >= fence_len:
-                in_fence = False
+        _, fence_char, fence_len = _step_fence(line, fence_char, fence_len)
 
     # Fallback: URL-less bundles separated by top-level `# Heading` outside fences.
     # Skip fallback when the document is a pure `llms.txt` TOC manifest (`toc` present, 0 URL pages).
     if not markers and not toc:
-        in_fence = False
         fence_char = ""
         fence_len = 0
         for i, line in enumerate(lines):
-            fm = _FENCE_RE.match(line)
-            if fm:
-                tok = fm.group(1)
-                if not in_fence:
-                    in_fence, fence_char, fence_len = True, tok[0], len(tok)
-                elif tok[0] == fence_char and len(tok) >= fence_len:
-                    in_fence = False
+            inside, fence_char, fence_len = _step_fence(line, fence_char, fence_len)
+            if inside:
                 continue
-            if not in_fence and line.startswith("# ") and not line.startswith("## "):
+            if line.startswith("# ") and not line.startswith("## "):
                 title = line[2:].strip()
                 if title:
                     slug = _slugify(title)

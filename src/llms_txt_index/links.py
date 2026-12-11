@@ -22,6 +22,8 @@ def _step_fence(line: str, fence_char: str, fence_len: int) -> tuple[bool, str, 
         marker = fence_m.group(1)
         ch, length = marker[0], len(marker)
         if not fence_char:
+            if ch == "`" and "`" in line[fence_m.end() :]:
+                return False, "", 0
             return True, ch, length
         stripped = line.strip()
         if ch == fence_char and length >= fence_len and stripped == ch * len(stripped):

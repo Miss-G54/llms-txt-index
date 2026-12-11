@@ -125,3 +125,38 @@ not_a_summary = "ignore me please"
 Here is the real [summary sentence](https://example.com) with clean prose.
 """
     assert extract_summary(md) == "Here is the real summary sentence with clean prose."
+
+
+def test_parser_commonmark_nested_inline_fences_and_balanced_paren_links() -> None:
+    llms_txt = """# SDK
+
+## Overview
+```markdown
+~~~bash
+# nested tilde fence must not terminate outer backtick fence
+- [Ignored](https://example.com/ignored.md)
+~~~
+```
+
+```inline``` keep reading after inline triple-backtick line
+
+- [Real Doc](https://example.com/real.md): Read details.
+"""
+    _title, _summary, entries = parse_llms_txt(llms_txt)
+    assert [(e.title, e.url) for e in entries] == [("Real Doc", "https://example.com/real.md")]
+
+    md = (
+        "```inline()``` text\n\n"
+        "See [Function_(mathematics)](https://en.wikipedia.org/wiki/Function_(mathematics)) details."
+    )
+    assert extract_summary(md) == "See Function_(mathematics) details."
+
+    urlless_inline = (
+        "# First Doc\n\n"
+        "```inline()``` keeps second top-level doc intact.\n\n"
+        "# Second Doc\n\n"
+        "Second body summary line here.\n"
+    )
+    docs, toc = split_llms_full("demo", urlless_inline)
+    assert not toc
+    assert [d.title for d in docs] == ["First Doc", "Second Doc"]
