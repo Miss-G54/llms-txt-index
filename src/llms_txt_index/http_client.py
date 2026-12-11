@@ -4,17 +4,34 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from llms_txt_index import __version__
 
 USER_AGENT = f"llms-txt-index/{__version__} (+https://github.com/Miss-G54/llms-txt-index)"
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024  # 64 MiB cap per response
+
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL_NET = ipaddress.ip_network("64:ff9b:1::/48")
+_FORBIDDEN_HOSTS = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+        "metadata.goog",
+    }
+)
+_FORBIDDEN_SUFFIXES = (".localhost", ".local", ".internal", ".arpa", ".home.arpa")
+_OBFUSCATED_IPV4_RE = re.compile(
+    r"^(?:0x[0-9a-f]+|0[0-7]*|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|\d+)){0,3}$"
+)
 
 
 class FetchSecurityError(ValueError):
@@ -32,12 +49,28 @@ class FetchResult:
 
 
 def _is_forbidden_ip(ip_str: str) -> bool:
+    if "%" in ip_str:
+        return True
     try:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return True
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None and _is_forbidden_ip(str(addr.ipv4_mapped)):
+            return True
+        if addr.sixtofour is not None and _is_forbidden_ip(str(addr.sixtofour)):
+            return True
+        if addr.teredo is not None and any(_is_forbidden_ip(str(ep)) for ep in addr.teredo):
+            return True
+        if addr in _NAT64_LOCAL_NET:
+            return True
+        if addr in _NAT64_NET and _is_forbidden_ip(str(ipaddress.IPv4Address(addr.packed[12:]))):
+            return True
+    elif addr in _CGNAT_NET:
+        return True
     return bool(
-        addr.is_private
+        not addr.is_global
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_multicast
@@ -51,20 +84,30 @@ def validate_url(url: str, *, allow_private: bool = False, via_proxy: bool = Fal
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise FetchSecurityError(f"Unsupported URL scheme: {parsed.scheme!r}")
-    host = (parsed.hostname or "").strip().lower()
+    if parsed.username is not None or parsed.password is not None:
+        raise FetchSecurityError("Embedded URL credentials are not allowed")
+    raw_host = unquote((parsed.hostname or "").strip().lower())
+    if "%" in raw_host:
+        raise FetchSecurityError(f"Blocked IPv6 zone identifier in host: {raw_host}")
+    host = raw_host.rstrip(".")
     if not host:
         raise FetchSecurityError("URL is missing hostname")
     if allow_private:
         return url
-    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+    if host in _FORBIDDEN_HOSTS or host.endswith(_FORBIDDEN_SUFFIXES):
         raise FetchSecurityError(f"Blocked private/local hostname: {host}")
     try:
         ipaddress.ip_address(host)
+    except ValueError:
+        is_ip_literal = False
+    else:
+        is_ip_literal = True
+    if is_ip_literal:
         if _is_forbidden_ip(host):
             raise FetchSecurityError(f"Blocked non-public IP address: {host}")
         return url
-    except ValueError:
-        pass
+    if _OBFUSCATED_IPV4_RE.fullmatch(host):
+        raise FetchSecurityError(f"Blocked non-canonical numeric host: {host}")
     if via_proxy:
         # Let the configured proxy resolve DNS without leaking queries from the local host.
         return url
@@ -113,6 +156,8 @@ def fetch_url(
     """Fetch UTF-8 text via stdlib urllib with SSRF guard, ETag conditional GET, and backoff."""
     proxy_list = proxies or []
     via_proxy = bool(proxy_list)
+    if "\r" in etag or "\n" in etag or "\r" in last_modified or "\n" in last_modified:
+        raise FetchSecurityError("Header control characters are not allowed in conditional headers")
     validate_url(url, allow_private=allow_private, via_proxy=via_proxy)
 
     last_err: Exception | None = None
