@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from llms_txt_index.manifest import export_manifest, import_manifest
 from llms_txt_index.outline import (
