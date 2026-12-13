@@ -150,46 +150,108 @@ def slice_lines(text: str, *, start_line: int = 1, end_line: int = 0) -> dict[st
 
 
 def _has_unsafe_nested_quantifier(pat: str) -> bool:
-    """Detect catastrophic backtracking triggers (nested quantifiers or quantified backrefs)."""
-    stack: list[bool] = []
+    """Detect ReDoS triggers: nested quantifiers, quantified alternations/backrefs, wildcard chains."""
+    # Each group frame stores [has_inner_quantifier_or_opt, has_alternation, has_backref].
+    stack: list[list[bool]] = []
     in_class = False
+    class_first = False
+    unbounded_dot_wildcards = 0
     i = 0
     n = len(pat)
     while i < n:
         ch = pat[i]
         if ch == "\\" and i + 1 < n:
             nxt = pat[i + 1]
-            if not in_class and nxt.isdigit() and nxt != "0" and i + 2 < n and pat[i + 2] in "*+{":
-                return True
+            if not in_class and nxt.isdigit() and nxt != "0":
+                j = i + 2
+                while j < n and pat[j].isdigit():
+                    j += 1
+                if j < n and pat[j] in "*+{?":
+                    return True
+                if stack:
+                    stack[-1][2] = True
+                i = j
+                continue
             i += 2
+            class_first = False
             continue
         if ch == "[" and not in_class:
             in_class = True
+            class_first = True
             i += 1
+            if i < n and pat[i] == "^":
+                i += 1
             continue
         if ch == "]" and in_class:
+            if class_first:
+                class_first = False
+                i += 1
+                continue
             in_class = False
             i += 1
             continue
         if in_class:
+            class_first = False
             i += 1
             continue
         if ch == "(":
-            stack.append(False)
+            stack.append([False, False, False])
             i += 1
+            # Skip group extension prefix `(?...` so `?` is not misread as an inner quantifier.
+            if i < n and pat[i] == "?":
+                i += 1
+                if i < n and pat[i] == "P":
+                    i += 1
+                    if i < n and pat[i] == "<":
+                        end_name = pat.find(">", i + 1)
+                        i = end_name + 1 if end_name != -1 else n
+                elif i < n and pat[i] == "<" and i + 1 < n and pat[i + 1] in "=!":
+                    i += 2
+                elif i < n and pat[i] in ":!=#":
+                    i += 1
+                else:
+                    # Inline flags like `(?i:...)` or `(?im)`
+                    while i < n and pat[i] in "aiLmsux-":
+                        i += 1
+                    if i < n and pat[i] == ":":
+                        i += 1
             continue
         if ch == ")":
-            inner_q = stack.pop() if stack else False
+            frame = stack.pop() if stack else [False, False, False]
+            inner_q, has_alt, has_backref = frame
             outer_q = i + 1 < n and pat[i + 1] in "*+{"
-            if inner_q and outer_q:
+            if outer_q and (inner_q or has_alt or has_backref):
                 return True
-            if stack and (inner_q or outer_q):
-                stack[-1] = True
+            if stack:
+                if inner_q or outer_q or (i + 1 < n and pat[i + 1] == "?"):
+                    stack[-1][0] = True
+                if has_backref:
+                    stack[-1][2] = True
             i += 1
+            continue
+        if ch == "|":
+            if stack:
+                stack[-1][1] = True
+            i += 1
+            continue
+        if ch == "." and i + 1 < n and pat[i + 1] in "*+":
+            unbounded_dot_wildcards += 1
+            if unbounded_dot_wildcards >= 3:
+                return True
+            if stack:
+                stack[-1][0] = True
+            i += 2
             continue
         if ch in "*+{":
             if stack:
-                stack[-1] = True
+                stack[-1][0] = True
+            i += 1
+            continue
+        if ch == "?":
+            # Non-greedy modifier right after `*`/`+`/`}`/`?` already flagged above;
+            # standalone `?` optional quantifier inside a quantified group is also exponential.
+            if stack:
+                stack[-1][0] = True
             i += 1
             continue
         i += 1

@@ -1,0 +1,151 @@
+"""cli_parser.py — Argparse command definition for `llms-txt-index`."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from llms_txt_index import __version__
+from llms_txt_index.storage import DEFAULT_DB_PATH
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="llms-txt-index",
+        description="Zero-dependency SQLite FTS5 indexer & MCP server for llms.txt documentation.",
+    )
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    ap.add_argument(
+        "--db",
+        type=Path,
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite index path (default: {DEFAULT_DB_PATH})",
+    )
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    p_add = sub.add_parser("add", help="Index a remote URL or local llms-full.txt / directory")
+    p_add.add_argument("target", help="Site URL, llms.txt / llms-full.txt URL, or local path")
+    p_add.add_argument("--source", default="", help="Override source slug name")
+    p_add.add_argument("--proxy", default="", help="HTTP proxy URL (or comma-separated pool)")
+    p_add.add_argument("--workers", type=int, default=4, help="Parallel fetch workers for llms.txt")
+    p_add.add_argument("--max-pages", type=int, default=200, help="Max pages in llms.txt mode")
+    p_add.add_argument("--include-optional", action="store_true", help="Include ## Optional links")
+    p_add.add_argument("--prune", action="store_true", help="Delete pages removed upstream")
+    p_add.add_argument("--force", action="store_true", help="Ignore stored ETag/Last-Modified")
+    p_add.add_argument("--allow-private", action="store_true", help="Allow localhost/private URLs")
+    p_add.add_argument("--export-dir", type=Path, default=None, help="Also save .md files here")
+    p_add.add_argument("--json", action="store_true", help="Print JSON output")
+
+    p_sync = sub.add_parser("sync", help="Re-sync tracked sources using stored URLs & ETags")
+    p_sync.add_argument("--source", default="", help="Sync only this source slug")
+    p_sync.add_argument("--proxy", default="", help="HTTP proxy URL (or comma-separated pool)")
+    p_sync.add_argument("--workers", type=int, default=4)
+    p_sync.add_argument("--max-pages", type=int, default=200)
+    p_sync.add_argument("--prune", action="store_true")
+    p_sync.add_argument("--force", action="store_true")
+    p_sync.add_argument("--allow-private", action="store_true")
+    p_sync.add_argument("--json", action="store_true")
+
+    p_search = sub.add_parser("search", help="Search indexed documentation (FTS5 BM25)")
+    p_search.add_argument("query", help="Search query")
+    p_search.add_argument("--source", default="", help="Filter by source slug")
+    p_search.add_argument("--limit", type=int, default=5)
+    p_search.add_argument("--match", choices=("auto", "and", "or"), default="auto")
+    p_search.add_argument("--with-annotations", action="store_true", help="Include saved notes")
+    p_search.add_argument("--json", action="store_true")
+
+    p_read = sub.add_parser("read", help="Read full markdown content by path or URL")
+    p_read.add_argument("path_or_url", help="Relative path or source URL")
+    p_read.add_argument("--section", default="", help="Read only matching heading slug/title")
+    p_read.add_argument("--start-line", type=int, default=0, help="1-indexed start line")
+    p_read.add_argument("--end-line", type=int, default=0, help="1-indexed inclusive end line")
+    p_read.add_argument("--offset", type=int, default=0)
+    p_read.add_argument("--max-chars", type=int, default=0)
+    p_read.add_argument("--with-annotations", action="store_true", help="Include saved note")
+    p_read.add_argument("--json", action="store_true")
+
+    p_grep = sub.add_parser("grep", help="Search lines inside an indexed doc (or section)")
+    p_grep.add_argument("path_or_url", help="Relative path or source URL")
+    p_grep.add_argument("pattern", help="Substring or regex pattern")
+    p_grep.add_argument("--section", default="", help="Optional heading slug/title filter")
+    p_grep.add_argument("--regex", action="store_true", help="Treat pattern as regex")
+    p_grep.add_argument("--case-sensitive", action="store_true")
+    p_grep.add_argument("-C", "--context", type=int, default=2, help="Context lines (0-5)")
+    p_grep.add_argument("--max-matches", type=int, default=20)
+    p_grep.add_argument("--with-annotations", action="store_true")
+    p_grep.add_argument("--json", action="store_true")
+
+    p_out = sub.add_parser("outline", help="Print Markdown heading outline for an indexed doc")
+    p_out.add_argument("path_or_url", help="Relative path or source URL")
+    p_out.add_argument("--json", action="store_true")
+
+    p_tbl = sub.add_parser("tables", help="Extract structured GFM Markdown tables from an indexed doc")
+    p_tbl.add_argument("path_or_url", help="Relative path or source URL")
+    p_tbl.add_argument("--section", default="", help="Optional heading slug/title filter")
+    p_tbl.add_argument("--query", default="", help="Optional substring filter across headers/cells")
+    p_tbl.add_argument("--max-tables", type=int, default=20)
+    p_tbl.add_argument("--with-annotations", action="store_true")
+    p_tbl.add_argument("--json", action="store_true")
+
+    p_exp = sub.add_parser("export-manifest", help="Export sources & notes to a portable JSON manifest")
+    p_exp.add_argument("--source", default="", help="Optional source slug filter")
+    p_exp.add_argument("--no-annotations", action="store_true", help="Exclude local annotations")
+    p_exp.add_argument("-o", "--output", type=Path, default=None, help="Output file path (stdout if omitted)")
+
+    p_imp = sub.add_parser("import-manifest", help="Import sources & notes from a JSON manifest")
+    p_imp.add_argument("manifest", type=Path, help="Path to JSON manifest file")
+    p_imp.add_argument("--no-sync", action="store_true", help="Register sources without fetching upstream")
+    p_imp.add_argument("--no-annotations", action="store_true", help="Skip importing annotations")
+    p_imp.add_argument("--dry-run", action="store_true", help="Validate manifest without modifying DB")
+    p_imp.add_argument("--proxy", default="", help="HTTP proxy URL (or comma-separated pool)")
+    p_imp.add_argument("--allow-private", action="store_true")
+    p_imp.add_argument("--json", action="store_true")
+
+    p_ann = sub.add_parser("annotate", help="Save, list, or clear local agent annotations")
+    p_ann.add_argument("doc_key", nargs="?", default="", help="Doc path, URL, or custom key")
+    p_ann.add_argument("note", nargs="?", default="", help="Note text to save")
+    p_ann.add_argument("--tags", default="", help="Comma-separated tags (e.g. gotcha,auth)")
+    p_ann.add_argument("--clear", action="store_true", help="Clear annotation for doc_key")
+    p_ann.add_argument("--list", dest="list_all", action="store_true", help="List saved notes")
+    p_ann.add_argument("--source", default="", help="Optional source filter for --list")
+    p_ann.add_argument("--json", action="store_true")
+
+    p_links = sub.add_parser("links", help="Extract Markdown links & internal cross-doc paths from an indexed document")
+    p_links.add_argument("path_or_url", help="Relative doc path or original URL")
+    p_links.add_argument("--section", default="", help="Optional heading slug or title filter")
+    p_links.add_argument("--kind", default="", help="Filter kind: external, internal, anchor, other")
+    p_links.add_argument("--query", default="", help="Filter substring across link label/target/domain")
+    p_links.add_argument("--include-images", action="store_true", help="Include Markdown image links ![alt](src)")
+    p_links.add_argument("--max-links", type=int, default=100)
+    p_links.add_argument("--with-annotations", action="store_true")
+    p_links.add_argument("--json", action="store_true")
+
+    p_snip = sub.add_parser("snippets", help="Extract fenced code blocks from an indexed document")
+    p_snip.add_argument("path_or_url", help="Relative doc path or original URL")
+    p_snip.add_argument("--section", default="", help="Optional heading slug or title filter")
+    p_snip.add_argument("--lang", default="", help="Optional language filter (e.g. python, bash)")
+    p_snip.add_argument("--query", default="", help="Filter substring across snippet code/info/section")
+    p_snip.add_argument("--max-snippets", type=int, default=50)
+    p_snip.add_argument("--with-annotations", action="store_true")
+    p_snip.add_argument("--json", action="store_true")
+
+    p_list = sub.add_parser("list", help="List indexed sources or documents")
+    p_list.add_argument("--source", default="", help="If set, list docs inside this source")
+    p_list.add_argument("--limit", type=int, default=50)
+    p_list.add_argument("--offset", type=int, default=0)
+    p_list.add_argument("--json", action="store_true")
+
+    p_rm = sub.add_parser("remove", help="Remove an indexed source and all its documents")
+    p_rm.add_argument("source", help="Source slug to remove")
+    p_rm.add_argument("--json", action="store_true")
+
+    p_stats = sub.add_parser("stats", help="Show index statistics")
+    p_stats.add_argument("--json", action="store_true")
+
+    p_serve = sub.add_parser("serve", help="Run stdio MCP server (read-only by default)")
+    p_serve.add_argument(
+        "--allow-annotations",
+        action="store_true",
+        help="Opt-in: expose writable annotate_doc MCP tool on this local SQLite DB",
+    )
+    return ap

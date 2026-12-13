@@ -8,12 +8,17 @@ from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote as _url_quote
 
 from llms_txt_index import doc_views as _views
 from llms_txt_index import notes_store as _ann
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
+from llms_txt_index.storage_schema import (
+    init_schema,
+    open_connection,
+    query_sources,
+    query_stats,
+)
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "llms-txt-index" / "docs.db"
 
@@ -29,79 +34,10 @@ class DocsIndex:
             self._init_db()
 
     def connect(self) -> sqlite3.Connection:
-        if self.read_only:
-            encoded_path = _url_quote(str(self.db_path.resolve()), safe="/:")
-            uri = f"file:{encoded_path}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True)
-        else:
-            conn = sqlite3.connect(str(self.db_path))
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.row_factory = sqlite3.Row
-        return conn
+        return open_connection(self.db_path, read_only=self.read_only)
 
     def _init_db(self) -> None:
-        with closing(self.connect()) as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS sources (
-                    name TEXT PRIMARY KEY,
-                    origin_url TEXT NOT NULL,
-                    resolved_url TEXT NOT NULL DEFAULT '',
-                    mode TEXT NOT NULL DEFAULT '',
-                    etag TEXT NOT NULL DEFAULT '',
-                    last_modified TEXT NOT NULL DEFAULT '',
-                    site_title TEXT NOT NULL DEFAULT '',
-                    site_summary TEXT NOT NULL DEFAULT '',
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-
-                CREATE TABLE IF NOT EXISTS docs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    path TEXT UNIQUE NOT NULL,
-                    source TEXT NOT NULL,
-                    url TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    section TEXT NOT NULL DEFAULT '',
-                    summary TEXT NOT NULL DEFAULT '',
-                    content TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE INDEX IF NOT EXISTS idx_docs_source ON docs(source);
-                CREATE INDEX IF NOT EXISTS idx_docs_url ON docs(url);
-
-                CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-                    title,
-                    summary,
-                    section,
-                    content,
-                    source,
-                    content=docs,
-                    content_rowid=id,
-                    tokenize='unicode61'
-                );
-
-                CREATE TRIGGER IF NOT EXISTS docs_ai AFTER INSERT ON docs BEGIN
-                    INSERT INTO docs_fts(rowid, title, summary, section, content, source)
-                    VALUES (new.id, new.title, new.summary, new.section, new.content, new.source);
-                END;
-
-                CREATE TRIGGER IF NOT EXISTS docs_ad AFTER DELETE ON docs BEGIN
-                    INSERT INTO docs_fts(docs_fts, rowid, title, summary, section, content, source)
-                    VALUES('delete', old.id, old.title, old.summary, old.section, old.content, old.source);
-                END;
-
-                CREATE TRIGGER IF NOT EXISTS docs_au AFTER UPDATE ON docs BEGIN
-                    INSERT INTO docs_fts(docs_fts, rowid, title, summary, section, content, source)
-                    VALUES('delete', old.id, old.title, old.summary, old.section, old.content, old.source);
-                    INSERT INTO docs_fts(rowid, title, summary, section, content, source)
-                    VALUES (new.id, new.title, new.summary, new.section, new.content, new.source);
-                END;
-                """
-            )
-            conn.executescript(_ann.ANNOTATIONS_DDL)
-            conn.commit()
+        init_schema(self.db_path)
 
     @staticmethod
     def compute_sha256(title: str, section: str, summary: str, content: str) -> str:
@@ -434,33 +370,7 @@ class DocsIndex:
 
     def list_sources(self) -> list[dict[str, Any]]:
         with closing(self.connect()) as conn:
-            rows = conn.execute(
-                """
-                SELECT s.name, s.origin_url, s.resolved_url, s.mode, s.site_title,
-                       s.site_summary, s.updated_at,
-                       (SELECT COUNT(*) FROM docs d WHERE d.source = s.name) AS doc_count
-                FROM sources s
-                ORDER BY s.name
-                """
-            ).fetchall()
-            tracked = {r["name"]: dict(r) for r in rows}
-            orphan = conn.execute(
-                "SELECT source, COUNT(*) AS doc_count, MAX(updated_at) AS updated_at "
-                "FROM docs GROUP BY source"
-            ).fetchall()
-            for r in orphan:
-                if r["source"] not in tracked:
-                    tracked[r["source"]] = {
-                        "name": r["source"],
-                        "origin_url": "",
-                        "resolved_url": "",
-                        "mode": "local",
-                        "site_title": "",
-                        "site_summary": "",
-                        "updated_at": r["updated_at"],
-                        "doc_count": r["doc_count"],
-                    }
-        return [tracked[k] for k in sorted(tracked)]
+            return query_sources(conn)
 
     def list_docs(self, source: str = "", limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         lim = max(1, min(int(limit or 50), 200))
@@ -477,19 +387,4 @@ class DocsIndex:
 
     def stats(self) -> dict[str, Any]:
         with closing(self.connect()) as conn:
-            total = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-            total_bytes = (
-                conn.execute("SELECT COALESCE(SUM(LENGTH(content)), 0) FROM docs").fetchone()[0]
-            )
-            by_src = conn.execute(
-                "SELECT source, COUNT(*) AS cnt FROM docs GROUP BY source ORDER BY cnt DESC"
-            ).fetchall()
-            ann_cnt = conn.execute("SELECT COUNT(*) FROM annotations").fetchone()[0]
-        return {
-            "db_path": str(self.db_path),
-            "total_docs": total,
-            "total_chars": total_bytes,
-            "sources": len(by_src),
-            "annotations": ann_cnt,
-            "by_source": {r["source"]: r["cnt"] for r in by_src},
-        }
+            return query_stats(conn, self.db_path)

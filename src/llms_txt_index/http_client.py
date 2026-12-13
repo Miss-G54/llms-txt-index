@@ -1,67 +1,29 @@
-"""http_client.py — SSRF-guarded stdlib HTTP fetcher with ETag, proxy rotation, and retries."""
+"""http_client.py — SSRF-guarded, DNS-rebinding-pinned stdlib HTTP fetcher with ETag & retries."""
 
 from __future__ import annotations
 
-import ipaddress
-import os
-import re
+import http.client
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from llms_txt_index import __version__
+from llms_txt_index.ssrf_guard import (
+    FetchSecurityError,
+    _has_control_chars,
+    _is_forbidden_ip,
+    parse_proxies,
+    resolve_public_ips,
+    validate_url,
+)
 
 USER_AGENT = f"llms-txt-index/{__version__} (+https://github.com/Miss-G54/llms-txt-index)"
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024  # 64 MiB cap per response
 MAX_REDIRECTS = 5
-
-_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
-_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
-_NAT64_LOCAL_NET = ipaddress.ip_network("64:ff9b:1::/48")
-_FORBIDDEN_HOSTS = frozenset(
-    {
-        "localhost",
-        "localhost.localdomain",
-        "metadata",
-        "instance-data",
-        "metadata.google.internal",
-        "metadata.goog",
-        "metadata.azure.com",
-        "metadata.tencentyun.com",
-        "metadata.packet.net",
-        "host.docker.internal",
-        "gateway.docker.internal",
-    }
-)
-_FORBIDDEN_SUFFIXES = (
-    ".localhost",
-    ".localdomain",
-    ".local",
-    ".internal",
-    ".arpa",
-    ".home.arpa",
-    ".lan",
-    ".home",
-    ".corp",
-    ".intranet",
-    ".svc",
-    ".cluster.local",
-    ".docker.internal",
-    ".nip.io",
-    ".sslip.io",
-    ".xip.io",
-)
-_ALLOWED_PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks4a", "socks5", "socks5h"})
-_OBFUSCATED_IPV4_RE = re.compile(
-    r"^(?:0x[0-9a-f]+|0[0-7]*|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|\d+)){0,3}$"
-)
-
-
-class FetchSecurityError(ValueError):
-    """Raised when a URL fails scheme, CRLF, redirect, proxy, or SSRF validation."""
 
 
 class ResponseTooLargeError(ValueError):
@@ -78,86 +40,60 @@ class FetchResult:
     not_modified: bool = False
 
 
-def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+def _dial_pinned_public(
+    host: str,
+    port: int,
+    timeout: float | None,
+    source_address: tuple[str, int] | None = None,
+) -> socket.socket:
+    """Resolve `host`, verify all IPs are public, and dial the validated IP directly (no TOCTOU)."""
+    ips = resolve_public_ips(host, port)
+    last_exc: OSError | None = None
+    for ip in ips:
+        try:
+            return socket.create_connection((ip, port), timeout, source_address)
+        except OSError as exc:
+            last_exc = exc
+    raise last_exc or OSError(f"Could not connect to {host}:{port}")
 
 
-def _is_forbidden_ip(ip_str: str) -> bool:
-    if "%" in ip_str:
-        return True
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return True
-    if isinstance(addr, ipaddress.IPv6Address):
-        if addr.ipv4_mapped is not None and _is_forbidden_ip(str(addr.ipv4_mapped)):
-            return True
-        if addr.sixtofour is not None and _is_forbidden_ip(str(addr.sixtofour)):
-            return True
-        if addr.teredo is not None and any(_is_forbidden_ip(str(ep)) for ep in addr.teredo):
-            return True
-        if addr in _NAT64_LOCAL_NET:
-            return True
-        if addr in _NAT64_NET and _is_forbidden_ip(str(ipaddress.IPv4Address(addr.packed[12:]))):
-            return True
-    elif addr in _CGNAT_NET:
-        return True
-    return bool(
-        not addr.is_global
-        or addr.is_private
-        or addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_reserved
-        or addr.is_unspecified
-    )
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection that re-validates DNS and dials the validated public IP directly."""
+
+    def connect(self) -> None:
+        self.sock = _dial_pinned_public(
+            self.host, self.port, self.timeout, self.source_address
+        )
+        if self._tunnel_host:
+            self._tunnel()
 
 
-def validate_url(url: str, *, allow_private: bool = False, via_proxy: bool = False) -> str:
-    """Validate URL scheme and guard against SSRF to loopback/private/metadata addresses."""
-    if _has_control_chars(url):
-        raise FetchSecurityError("Control characters are not allowed in URLs")
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise FetchSecurityError(f"Unsupported URL scheme: {parsed.scheme!r}")
-    if parsed.username is not None or parsed.password is not None:
-        raise FetchSecurityError("Embedded URL credentials are not allowed")
-    raw_host = unquote((parsed.hostname or "").strip().lower())
-    if "%" in raw_host or _has_control_chars(raw_host):
-        raise FetchSecurityError(f"Blocked invalid/zone identifier in host: {raw_host}")
-    host = raw_host.rstrip(".")
-    if not host:
-        raise FetchSecurityError("URL is missing hostname")
-    if allow_private:
-        return url
-    if host in _FORBIDDEN_HOSTS or host.endswith(_FORBIDDEN_SUFFIXES):
-        raise FetchSecurityError(f"Blocked private/local hostname: {host}")
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        is_ip_literal = False
-    else:
-        is_ip_literal = True
-    if is_ip_literal:
-        if _is_forbidden_ip(host):
-            raise FetchSecurityError(f"Blocked non-public IP address: {host}")
-        return url
-    if _OBFUSCATED_IPV4_RE.fullmatch(host):
-        raise FetchSecurityError(f"Blocked non-canonical numeric host: {host}")
-    if "." not in host:
-        raise FetchSecurityError(f"Blocked single-label internal hostname: {host}")
-    if via_proxy:
-        # Let the configured proxy resolve DNS without leaking queries from the local host.
-        return url
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except OSError as exc:
-        raise FetchSecurityError(f"DNS lookup failed for {host}: {exc}") from exc
-    for info in infos:
-        ip = info[4][0]
-        if _is_forbidden_ip(ip):
-            raise FetchSecurityError(f"Hostname {host} resolved to non-public IP {ip}")
-    return url
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that dials the validated public IP while preserving TLS SNI & cert verify."""
+
+    def connect(self) -> None:
+        raw_sock = _dial_pinned_public(
+            self.host, self.port, self.timeout, self.source_address
+        )
+        server_hostname = self._tunnel_host if self._tunnel_host else self.host
+        if self._tunnel_host:
+            self.sock = raw_sock
+            self._tunnel()
+            raw_sock = self.sock
+        self.sock = self._context.wrap_socket(raw_sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self) -> None:
+        super().__init__(context=ssl.create_default_context())
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -178,25 +114,6 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def parse_proxies(proxy_arg: str = "") -> list[str]:
-    """Resolve and validate explicit `--proxy` / `LLMS_TXT_PROXIES` proxy list (empty = direct)."""
-    raw = (proxy_arg or os.getenv("LLMS_TXT_PROXIES", "")).strip()
-    if not raw:
-        return []
-    proxies: list[str] = []
-    for item in raw.split(","):
-        p = item.strip()
-        if not p:
-            continue
-        if _has_control_chars(p):
-            raise FetchSecurityError("Control characters are not allowed in proxy URL")
-        scheme = urlparse(p).scheme.lower()
-        if scheme not in _ALLOWED_PROXY_SCHEMES:
-            raise FetchSecurityError(f"Unsupported proxy scheme: {scheme!r}")
-        proxies.append(p)
-    return proxies
-
-
 def fetch_url(
     url: str,
     *,
@@ -209,7 +126,7 @@ def fetch_url(
     last_modified: str = "",
     allow_private: bool = False,
 ) -> FetchResult:
-    """Fetch UTF-8 text via stdlib urllib with SSRF guard, ETag conditional GET, and backoff."""
+    """Fetch UTF-8 text via stdlib urllib with SSRF/TOCTOU guard, ETag GET, and backoff."""
     proxy_list = proxies or []
     via_proxy = bool(proxy_list)
     if _has_control_chars(etag) or _has_control_chars(last_modified):
@@ -224,6 +141,11 @@ def fetch_url(
         if proxy_list:
             proxy = proxy_list[(start_idx + attempt) % len(proxy_list)]
             handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        else:
+            # Explicit empty ProxyHandler prevents ambient HTTP_PROXY/HTTPS_PROXY hijacking.
+            handlers.append(urllib.request.ProxyHandler({}))
+            if not allow_private:
+                handlers.extend([_PinnedHTTPHandler(), _PinnedHTTPSHandler()])
         opener = urllib.request.build_opener(*handlers)
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
         if etag:
@@ -282,3 +204,20 @@ def fetch_url(
                 continue
             raise
     raise RuntimeError(f"Failed fetching {url}: {last_err}")
+
+
+__all__ = [
+    "DEFAULT_MAX_BYTES",
+    "MAX_REDIRECTS",
+    "USER_AGENT",
+    "FetchResult",
+    "FetchSecurityError",
+    "ResponseTooLargeError",
+    "_SafeRedirectHandler",
+    "_has_control_chars",
+    "_is_forbidden_ip",
+    "fetch_url",
+    "parse_proxies",
+    "resolve_public_ips",
+    "validate_url",
+]

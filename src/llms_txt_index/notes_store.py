@@ -25,11 +25,18 @@ CREATE TABLE IF NOT EXISTS annotations (
 def _normalize_tags(tags: Iterable[str] | str | None) -> list[str]:
     if tags is None:
         return []
-    raw_items = tags.split(",") if isinstance(tags, str) else list(tags)
+    if isinstance(tags, str):
+        raw_items: list[Any] = tags.split(",")
+    elif isinstance(tags, (list, tuple, set, frozenset)):
+        raw_items = list(tags)
+    else:
+        raise TypeError(f"Invalid tags type: expected list of strings or comma-separated string, got {type(tags).__name__}")
     out: list[str] = []
     seen: set[str] = set()
     for item in raw_items:
-        cleaned = str(item).strip().lower()
+        if not isinstance(item, str):
+            raise TypeError(f"Invalid tag entry: expected string, got {type(item).__name__}")
+        cleaned = item.strip().lower()
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             out.append(cleaned)
@@ -117,18 +124,23 @@ def clear_annotation(conn: sqlite3.Connection, doc_key: str) -> bool:
     return cur.rowcount > 0
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def list_annotations(conn: sqlite3.Connection, source: str = "") -> list[dict[str, Any]]:
     src = (source or "").strip().lower()
     if src:
+        escaped_src = _escape_like(src)
         rows = conn.execute(
             """
             SELECT a.doc_key, a.note, a.tags, a.updated_at
             FROM annotations a
             LEFT JOIN docs d ON d.path = a.doc_key
-            WHERE lower(COALESCE(d.source, '')) = ? OR lower(a.doc_key) LIKE ?
+            WHERE lower(COALESCE(d.source, '')) = ? OR lower(a.doc_key) LIKE ? ESCAPE '\\'
             ORDER BY a.updated_at DESC, a.doc_key ASC
             """,
-            (src, f"{src}/%"),
+            (src, f"{escaped_src}/%"),
         ).fetchall()
     else:
         rows = conn.execute(

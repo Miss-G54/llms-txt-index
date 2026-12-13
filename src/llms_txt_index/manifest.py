@@ -2,13 +2,43 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
-from llms_txt_index.http_client import FetchSecurityError
+from llms_txt_index.http_client import FetchSecurityError, validate_url
 from llms_txt_index.storage import DocsIndex
 
 MANIFEST_SCHEMA_VERSION = 1
+_SAFE_SOURCE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+
+
+def _validate_manifest_source(
+    name: str,
+    origin: str,
+    resolved: str,
+    *,
+    allow_private: bool = False,
+    allow_local: bool = False,
+) -> str | None:
+    """Return an error message if a manifest source entry is unsafe, else None."""
+    if not _SAFE_SOURCE_NAME_RE.fullmatch(name) or ".." in name:
+        return f"Invalid source name: {name!r}"
+    if origin and not allow_local:
+        if not origin.startswith(("http://", "https://")):
+            return f"Refusing non-HTTP(S) origin_url in manifest: {origin!r}"
+        try:
+            validate_url(origin, allow_private=allow_private, via_proxy=True)
+        except FetchSecurityError as exc:
+            return str(exc)
+    if resolved and not allow_local:
+        if not resolved.startswith(("http://", "https://")):
+            return f"Refusing non-HTTP(S) resolved_url in manifest: {resolved!r}"
+        try:
+            validate_url(resolved, allow_private=allow_private, via_proxy=True)
+        except FetchSecurityError as exc:
+            return str(exc)
+    return None
 
 
 def export_manifest(
@@ -61,12 +91,14 @@ def import_manifest(
     sync_fn: Callable[[str, str], Any] | None = None,
     import_annotations: bool = True,
     dry_run: bool = False,
+    allow_private: bool = False,
+    allow_local: bool = False,
 ) -> dict[str, Any]:
-    """Import sources and annotations from a manifest dict, optionally syncing each source."""
+    """Import sources and annotations from a manifest dict, validating URLs before persistence."""
     if not isinstance(manifest, dict):
         raise TypeError("Manifest must be a JSON object.")
     version = manifest.get("schema_version", 1)
-    if version != MANIFEST_SCHEMA_VERSION:
+    if isinstance(version, bool) or version != MANIFEST_SCHEMA_VERSION:
         raise ValueError(f"Unsupported manifest schema_version: {version}")
 
     sources_in = manifest.get("sources") or []
@@ -84,13 +116,24 @@ def import_manifest(
             continue
         name = str(item.get("name") or "").strip().lower()
         origin = str(item.get("origin_url") or "").strip()
+        resolved = str(item.get("resolved_url") or "").strip()
         if not name:
+            continue
+        err = _validate_manifest_source(
+            name,
+            origin,
+            resolved,
+            allow_private=allow_private,
+            allow_local=allow_local,
+        )
+        if err is not None:
+            errors.append({"source": name, "error": err})
             continue
         if not dry_run:
             index.upsert_source(
                 name=name,
                 origin_url=origin,
-                resolved_url=str(item.get("resolved_url") or ""),
+                resolved_url=resolved,
                 mode=str(item.get("mode") or "llms-full"),
                 site_title=str(item.get("site_title") or ""),
                 site_summary=str(item.get("site_summary") or ""),
@@ -116,8 +159,16 @@ def import_manifest(
             note = str(ann.get("note") or "").strip()
             if not doc_key or not note:
                 continue
+            raw_tags = ann.get("tags")
+            if raw_tags is not None and not isinstance(raw_tags, (str, list)):
+                errors.append({"annotation": doc_key, "error": "Invalid tags type"})
+                continue
             if not dry_run:
-                index.set_annotation(doc_key, note, tags=ann.get("tags") or [])
+                try:
+                    index.set_annotation(doc_key, note, tags=raw_tags or [])
+                except (TypeError, ValueError) as exc:
+                    errors.append({"annotation": doc_key, "error": str(exc)})
+                    continue
             annotations_imported += 1
 
     return {
