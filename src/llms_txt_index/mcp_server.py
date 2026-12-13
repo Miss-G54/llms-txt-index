@@ -7,211 +7,40 @@ import sys
 from typing import Any, BinaryIO
 
 from llms_txt_index import __version__
+from llms_txt_index.mcp_specs import ANNOTATE_TOOL_SPEC, TOOLS_SPEC
 from llms_txt_index.storage import DocsIndex
 
 PROTOCOL_VERSION = "2024-11-05"
+MAX_RPC_BODY_BYTES = 4 * 1024 * 1024  # 4 MiB framing cap
+_MAX_RPC_HEADERS = 32
+_MAX_RPC_HEADER_LINE = 8192
+_RESOURCE_PREFIX = "llms-doc:///"
 
-TOOLS_SPEC: list[dict[str, Any]] = [
-    {
-        "name": "search_docs",
-        "description": "Search indexed llms.txt / llms-full.txt documentation with SQLite FTS5 BM25.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Search query text."},
-                "source": {
-                    "type": "string",
-                    "description": "Optional source slug filter (e.g. 'transformers').",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "Max hits to return (1-50, default 5).",
-                    "default": 5,
-                },
-                "with_annotations": {
-                    "type": "boolean",
-                    "description": "Attach saved local agent annotations to matched docs (default true).",
-                    "default": True,
-                },
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "read_doc",
-        "description": "Read full markdown content of an indexed doc by path or URL (paginated).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path_or_url": {
-                    "type": "string",
-                    "description": "Relative doc path or original URL returned by search_docs.",
-                },
-                "section": {
-                    "type": "string",
-                    "description": "Optional heading slug, title, or substring (from outline_doc) to read only that section.",
-                    "default": "",
-                },
-                "start_line": {
-                    "type": "integer",
-                    "description": "Optional 1-indexed start line to slice.",
-                    "default": 0,
-                },
-                "end_line": {
-                    "type": "integer",
-                    "description": "Optional 1-indexed inclusive end line (0 = until end).",
-                    "default": 0,
-                },
-                "offset": {
-                    "type": "integer",
-                    "description": "Character offset for pagination (default 0).",
-                    "default": 0,
-                },
-                "max_chars": {
-                    "type": "integer",
-                    "description": "Max characters to return (default 8000).",
-                    "default": 8000,
-                },
-                "with_annotation": {
-                    "type": "boolean",
-                    "description": "Attach saved local agent annotation if present (default true).",
-                    "default": True,
-                },
-            },
-            "required": ["path_or_url"],
-        },
-    },
-    {
-        "name": "outline_doc",
-        "description": "Return a fence-aware Markdown heading outline (slugs, levels, line ranges, char lengths) for an indexed doc.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path_or_url": {
-                    "type": "string",
-                    "description": "Relative doc path or original URL returned by search_docs.",
-                },
-            },
-            "required": ["path_or_url"],
-        },
-    },
-    {
-        "name": "grep_doc",
-        "description": "Search lines inside an indexed doc (or section) by substring or bounded regex with surrounding context.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
-                "pattern": {"type": "string", "description": "Substring or regex pattern (<=200 chars)."},
-                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
-                "regex": {"type": "boolean", "description": "Treat pattern as regex (default false).", "default": False},
-                "case_sensitive": {"type": "boolean", "default": False},
-                "context_lines": {"type": "integer", "description": "Context lines around match (0-5, default 2).", "default": 2},
-                "max_matches": {"type": "integer", "description": "Max matches (1-50, default 20).", "default": 20},
-                "with_annotation": {"type": "boolean", "default": True},
-            },
-            "required": ["path_or_url", "pattern"],
-        },
-    },
-    {
-        "name": "tables_doc",
-        "description": "Extract structured GFM Markdown tables (headers, rows, records, line ranges) from an indexed doc.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
-                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
-                "query": {"type": "string", "description": "Optional substring filter across headers/cells.", "default": ""},
-                "max_tables": {"type": "integer", "description": "Max tables (1-50, default 20).", "default": 20},
-                "with_annotation": {"type": "boolean", "default": True},
-            },
-            "required": ["path_or_url"],
-        },
-    },
-    {
-        "name": "links_doc",
-        "description": "Extract Markdown links (external, internal resolved paths, anchors) inside an indexed doc and check if internal targets exist in the index.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
-                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
-                "kind": {"type": "string", "description": "Optional filter: external, internal, anchor, other.", "default": ""},
-                "query": {"type": "string", "description": "Optional substring filter across link label/target/domain.", "default": ""},
-                "include_images": {"type": "boolean", "default": False},
-                "max_links": {"type": "integer", "description": "Max links (1-500, default 100).", "default": 100},
-                "with_annotation": {"type": "boolean", "default": True},
-            },
-            "required": ["path_or_url"],
-        },
-    },
-    {
-        "name": "snippets_doc",
-        "description": "Extract fenced code snippets from an indexed doc, filtered by section, language, or substring query.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path_or_url": {"type": "string", "description": "Relative doc path or original URL."},
-                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
-                "lang": {"type": "string", "description": "Optional language filter (e.g., python, bash, rust).", "default": ""},
-                "query": {"type": "string", "description": "Optional substring filter across snippet code, info, or section.", "default": ""},
-                "max_snippets": {"type": "integer", "description": "Max snippets (1-200, default 50).", "default": 50},
-                "with_annotation": {"type": "boolean", "default": True},
-            },
-            "required": ["path_or_url"],
-        },
-    },
-    {
-        "name": "list_sources",
-        "description": "List all indexed documentation sources with document counts and URLs.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "list_docs",
-        "description": "List indexed document paths and titles, optionally filtered by source.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "source": {"type": "string", "description": "Optional source slug filter."},
-                "limit": {"type": "integer", "default": 50},
-                "offset": {"type": "integer", "default": 0},
-            },
-        },
-    },
-    {
-        "name": "list_annotations",
-        "description": "List saved local agent annotations, optionally filtered by source slug.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "source": {"type": "string", "description": "Optional source slug filter."},
-            },
-        },
-    },
-]
 
-ANNOTATE_TOOL_SPEC: dict[str, Any] = {
-    "name": "annotate_doc",
-    "description": "Save or clear a persistent local agent note on a doc path/URL (opt-in writable mode).",
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "doc_key": {"type": "string", "description": "Doc path, URL, or custom key."},
-            "note": {"type": "string", "description": "Annotation text to save."},
-            "tags": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Optional short tags (e.g. ['gotcha', 'auth']).",
-            },
-            "clear": {
-                "type": "boolean",
-                "description": "Set true to delete the annotation instead of saving.",
-                "default": False,
-            },
-        },
-        "required": ["doc_key"],
-    },
-}
+def _parse_int(
+    args: dict[str, Any],
+    key: str,
+    default: int,
+    *,
+    min_val: int = 0,
+    max_val: int = 1_000_000,
+) -> int:
+    raw = args.get(key)
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        raise TypeError(f"Invalid integer argument `{key}`: {raw!r}")
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return default
+        try:
+            val = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid integer argument `{key}`: {raw!r}") from exc
+    else:
+        val = raw
+    return max(min_val, min(val, max_val))
 
 
 class StdioMCPServer:
@@ -227,6 +56,12 @@ class StdioMCPServer:
         return list(TOOLS_SPEC)
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._dispatch_tool(name, args)
+        except (TypeError, ValueError) as exc:
+            return _tool_error(str(exc))
+
+    def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "search_docs":
             query = str(args.get("query", "")).strip()
             if not query:
@@ -234,7 +69,7 @@ class StdioMCPServer:
             hits = self.index.search(
                 query,
                 source=str(args.get("source", "")),
-                limit=int(args.get("limit", 5) or 5),
+                limit=_parse_int(args, "limit", 5, min_val=1, max_val=50),
                 with_annotations=bool(args.get("with_annotations", True)),
             )
             return _tool_json({"query": query, "count": len(hits), "hits": hits})
@@ -245,11 +80,11 @@ class StdioMCPServer:
                 return _tool_error("Missing required argument: path_or_url")
             doc = self.index.get_doc(
                 key,
-                offset=int(args.get("offset", 0) or 0),
-                max_chars=int(args.get("max_chars", 8000) or 8000),
+                offset=_parse_int(args, "offset", 0, min_val=0, max_val=10_000_000),
+                max_chars=_parse_int(args, "max_chars", 8000, min_val=0, max_val=200_000),
                 section=str(args.get("section", "")),
-                start_line=int(args.get("start_line", 0) or 0),
-                end_line=int(args.get("end_line", 0) or 0),
+                start_line=_parse_int(args, "start_line", 0, min_val=0, max_val=1_000_000),
+                end_line=_parse_int(args, "end_line", 0, min_val=0, max_val=1_000_000),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if doc is None:
@@ -261,19 +96,16 @@ class StdioMCPServer:
             pattern = str(args.get("pattern", "")).strip()
             if not key or not pattern:
                 return _tool_error("Missing required arguments: path_or_url and pattern")
-            try:
-                res = self.index.grep_doc(
-                    key,
-                    pattern,
-                    section=str(args.get("section", "")),
-                    regex=bool(args.get("regex", False)),
-                    case_sensitive=bool(args.get("case_sensitive", False)),
-                    context_lines=int(args.get("context_lines", 2) if args.get("context_lines") is not None else 2),
-                    max_matches=int(args.get("max_matches", 20) or 20),
-                    with_annotation=bool(args.get("with_annotation", True)),
-                )
-            except ValueError as exc:
-                return _tool_error(str(exc))
+            res = self.index.grep_doc(
+                key,
+                pattern,
+                section=str(args.get("section", "")),
+                regex=bool(args.get("regex", False)),
+                case_sensitive=bool(args.get("case_sensitive", False)),
+                context_lines=_parse_int(args, "context_lines", 2, min_val=0, max_val=5),
+                max_matches=_parse_int(args, "max_matches", 20, min_val=1, max_val=50),
+                with_annotation=bool(args.get("with_annotation", True)),
+            )
             if res is None:
                 return _tool_error(f"Document not found: {key}")
             return _tool_json(res)
@@ -286,7 +118,7 @@ class StdioMCPServer:
                 key,
                 section=str(args.get("section", "")),
                 query=str(args.get("query", "")),
-                max_tables=int(args.get("max_tables", 20) or 20),
+                max_tables=_parse_int(args, "max_tables", 20, min_val=1, max_val=50),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if res is None:
@@ -303,7 +135,7 @@ class StdioMCPServer:
                 kind=str(args.get("kind", "")),
                 query=str(args.get("query", "")),
                 include_images=bool(args.get("include_images", False)),
-                max_links=int(args.get("max_links", 100) or 100),
+                max_links=_parse_int(args, "max_links", 100, min_val=1, max_val=500),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if res is None:
@@ -319,7 +151,7 @@ class StdioMCPServer:
                 section=str(args.get("section", "")),
                 lang=str(args.get("lang", "")),
                 query=str(args.get("query", "")),
-                max_snippets=int(args.get("max_snippets", 50) or 50),
+                max_snippets=_parse_int(args, "max_snippets", 50, min_val=1, max_val=200),
                 with_annotation=bool(args.get("with_annotation", True)),
             )
             if res is None:
@@ -342,8 +174,8 @@ class StdioMCPServer:
         if name == "list_docs":
             docs = self.index.list_docs(
                 source=str(args.get("source", "")),
-                limit=int(args.get("limit", 50) or 50),
-                offset=int(args.get("offset", 0) or 0),
+                limit=_parse_int(args, "limit", 50, min_val=1, max_val=200),
+                offset=_parse_int(args, "offset", 0, min_val=0, max_val=1_000_000),
             )
             return _tool_json({"count": len(docs), "docs": docs})
 
@@ -364,6 +196,10 @@ class StdioMCPServer:
             if not note:
                 return _tool_error("Missing required argument: note")
             tags = args.get("tags")
+            if tags is not None and not isinstance(tags, (str, list)):
+                return _tool_error("Invalid argument `tags`: must be a list of strings")
+            if isinstance(tags, list):
+                tags = [str(t) for t in tags]
             saved = self.index.set_annotation(doc_key, note, tags=tags)
             return _tool_json(saved)
 
@@ -371,9 +207,19 @@ class StdioMCPServer:
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
+        if not isinstance(msg, dict):
+            return _err(None, -32600, "Invalid Request: payload must be a JSON object")
         req_id = msg.get("id")
         method = msg.get("method", "")
-        params = msg.get("params") or {}
+        if not isinstance(method, str):
+            return _err(req_id, -32600, "Invalid Request: method must be a string")
+        raw_params = msg.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            return _err(req_id, -32602, "Params must be a JSON object")
 
         # Notifications have no `id` and expect no reply.
         if req_id is None and method.startswith("notifications/"):
@@ -398,7 +244,9 @@ class StdioMCPServer:
 
         if method == "tools/call":
             name = str(params.get("name", ""))
-            args = params.get("arguments") or {}
+            args = params.get("arguments")
+            if args is None:
+                args = {}
             if not isinstance(args, dict):
                 return _err(req_id, -32602, "Tool arguments must be a JSON object")
             return _ok(req_id, self._call_tool(name, args))
@@ -407,7 +255,7 @@ class StdioMCPServer:
             docs = self.index.list_docs(limit=200)
             resources = [
                 {
-                    "uri": f"llms-doc:///{d['path']}",
+                    "uri": f"{_RESOURCE_PREFIX}{d['path']}",
                     "name": d["title"],
                     "description": d["summary"],
                     "mimeType": "text/markdown",
@@ -418,7 +266,11 @@ class StdioMCPServer:
 
         if method == "resources/read":
             uri = str(params.get("uri", ""))
-            path = uri.removeprefix("llms-doc:///")
+            if not uri.startswith(_RESOURCE_PREFIX):
+                return _err(req_id, -32602, f"Invalid resource URI scheme: {uri}")
+            path = uri.removeprefix(_RESOURCE_PREFIX)
+            if not path:
+                return _err(req_id, -32602, "Resource URI is missing document path")
             doc = self.index.get_doc(path)
             if not doc:
                 return _err(req_id, -32002, f"Resource not found: {uri}")
@@ -445,6 +297,8 @@ class StdioMCPServer:
                 break
             if "_parse_error" in msg:
                 resp = _err(None, -32700, msg["_parse_error"])
+            elif "_invalid_request" in msg:
+                resp = _err(None, -32600, msg["_invalid_request"])
             else:
                 resp = self.handle_message(msg)
             if resp is not None:
@@ -470,11 +324,28 @@ def _tool_error(message: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
+def _decode_json_object(raw: bytes, *, framed: bool) -> tuple[dict[str, Any], bool]:
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        kind = "JSON payload" if framed else "JSON line"
+        return {"_parse_error": f"Invalid {kind}: {exc}"}, framed
+    if not isinstance(parsed, dict):
+        return {"_invalid_request": "JSON-RPC payload must be a JSON object"}, framed
+    return parsed, framed
+
+
 def _read_rpc_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
     while True:
-        line = stream.readline()
+        line = stream.readline(_MAX_RPC_HEADER_LINE + 1)
         if not line:
             return None, False
+        if len(line) > _MAX_RPC_HEADER_LINE and not line.lower().startswith(b"content-length:"):
+            # Could be a valid large newline-delimited JSON line up to MAX_RPC_BODY_BYTES.
+            rest = stream.readline(MAX_RPC_BODY_BYTES - len(line) + 1)
+            line = line + rest
+            if len(line) > MAX_RPC_BODY_BYTES:
+                return {"_parse_error": f"JSON line exceeded {MAX_RPC_BODY_BYTES} bytes cap"}, False
         stripped = line.strip()
         if not stripped:
             continue
@@ -483,20 +354,21 @@ def _read_rpc_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
                 length = int(stripped.split(b":", 1)[1].strip())
             except ValueError as exc:
                 return {"_parse_error": f"Invalid Content-Length: {exc}"}, True
-            # Consume remaining headers until blank line.
+            if length < 0 or length > MAX_RPC_BODY_BYTES:
+                return {
+                    "_parse_error": f"Content-Length out of bounds (0..{MAX_RPC_BODY_BYTES}): {length}"
+                }, True
+            hdr_count = 0
             while True:
-                hdr = stream.readline()
+                hdr = stream.readline(_MAX_RPC_HEADER_LINE + 1)
                 if not hdr or hdr in (b"\r\n", b"\n"):
                     break
+                hdr_count += 1
+                if hdr_count > _MAX_RPC_HEADERS or len(hdr) > _MAX_RPC_HEADER_LINE:
+                    return {"_parse_error": "Excessive RPC header count or size"}, True
             body = stream.read(length)
-            try:
-                return json.loads(body.decode("utf-8")), True
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                return {"_parse_error": f"Invalid JSON payload: {exc}"}, True
-        try:
-            return json.loads(stripped.decode("utf-8")), False
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            return {"_parse_error": f"Invalid JSON line: {exc}"}, False
+            return _decode_json_object(body, framed=True)
+        return _decode_json_object(stripped, framed=False)
 
 
 def _write_rpc_message(stream: BinaryIO, payload: dict[str, Any], *, framed: bool) -> None:
@@ -507,3 +379,13 @@ def _write_rpc_message(stream: BinaryIO, payload: dict[str, Any], *, framed: boo
     else:
         stream.write(encoded + b"\n")
     stream.flush()
+
+
+__all__ = [
+    "ANNOTATE_TOOL_SPEC",
+    "MAX_RPC_BODY_BYTES",
+    "PROTOCOL_VERSION",
+    "TOOLS_SPEC",
+    "StdioMCPServer",
+    "_read_rpc_message",
+]

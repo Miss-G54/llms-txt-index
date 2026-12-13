@@ -16,6 +16,7 @@ from llms_txt_index import __version__
 
 USER_AGENT = f"llms-txt-index/{__version__} (+https://github.com/Miss-G54/llms-txt-index)"
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024  # 64 MiB cap per response
+MAX_REDIRECTS = 5
 
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
@@ -24,18 +25,47 @@ _FORBIDDEN_HOSTS = frozenset(
     {
         "localhost",
         "localhost.localdomain",
+        "metadata",
+        "instance-data",
         "metadata.google.internal",
         "metadata.goog",
+        "metadata.azure.com",
+        "metadata.tencentyun.com",
+        "metadata.packet.net",
+        "host.docker.internal",
+        "gateway.docker.internal",
     }
 )
-_FORBIDDEN_SUFFIXES = (".localhost", ".local", ".internal", ".arpa", ".home.arpa")
+_FORBIDDEN_SUFFIXES = (
+    ".localhost",
+    ".localdomain",
+    ".local",
+    ".internal",
+    ".arpa",
+    ".home.arpa",
+    ".lan",
+    ".home",
+    ".corp",
+    ".intranet",
+    ".svc",
+    ".cluster.local",
+    ".docker.internal",
+    ".nip.io",
+    ".sslip.io",
+    ".xip.io",
+)
+_ALLOWED_PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks4a", "socks5", "socks5h"})
 _OBFUSCATED_IPV4_RE = re.compile(
     r"^(?:0x[0-9a-f]+|0[0-7]*|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|\d+)){0,3}$"
 )
 
 
 class FetchSecurityError(ValueError):
-    """Raised when a URL fails scheme or SSRF validation."""
+    """Raised when a URL fails scheme, CRLF, redirect, proxy, or SSRF validation."""
+
+
+class ResponseTooLargeError(ValueError):
+    """Raised when an HTTP response exceeds the configured max_bytes cap."""
 
 
 @dataclass(slots=True)
@@ -46,6 +76,10 @@ class FetchResult:
     etag: str = ""
     last_modified: str = ""
     not_modified: bool = False
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
 def _is_forbidden_ip(ip_str: str) -> bool:
@@ -81,14 +115,16 @@ def _is_forbidden_ip(ip_str: str) -> bool:
 
 def validate_url(url: str, *, allow_private: bool = False, via_proxy: bool = False) -> str:
     """Validate URL scheme and guard against SSRF to loopback/private/metadata addresses."""
+    if _has_control_chars(url):
+        raise FetchSecurityError("Control characters are not allowed in URLs")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise FetchSecurityError(f"Unsupported URL scheme: {parsed.scheme!r}")
     if parsed.username is not None or parsed.password is not None:
         raise FetchSecurityError("Embedded URL credentials are not allowed")
     raw_host = unquote((parsed.hostname or "").strip().lower())
-    if "%" in raw_host:
-        raise FetchSecurityError(f"Blocked IPv6 zone identifier in host: {raw_host}")
+    if "%" in raw_host or _has_control_chars(raw_host):
+        raise FetchSecurityError(f"Blocked invalid/zone identifier in host: {raw_host}")
     host = raw_host.rstrip(".")
     if not host:
         raise FetchSecurityError("URL is missing hostname")
@@ -108,6 +144,8 @@ def validate_url(url: str, *, allow_private: bool = False, via_proxy: bool = Fal
         return url
     if _OBFUSCATED_IPV4_RE.fullmatch(host):
         raise FetchSecurityError(f"Blocked non-canonical numeric host: {host}")
+    if "." not in host:
+        raise FetchSecurityError(f"Blocked single-label internal hostname: {host}")
     if via_proxy:
         # Let the configured proxy resolve DNS without leaking queries from the local host.
         return url
@@ -123,6 +161,9 @@ def validate_url(url: str, *, allow_private: bool = False, via_proxy: bool = Fal
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+    max_repeats = 2
+
     def __init__(self, *, allow_private: bool = False, via_proxy: bool = False) -> None:
         super().__init__()
         self.allow_private = allow_private
@@ -130,15 +171,30 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         validate_url(newurl, allow_private=self.allow_private, via_proxy=self.via_proxy)
+        old_scheme = urlparse(req.full_url).scheme.lower()
+        new_scheme = urlparse(newurl).scheme.lower()
+        if not self.allow_private and old_scheme == "https" and new_scheme != "https":
+            raise FetchSecurityError(f"Refusing HTTPS-to-{new_scheme.upper()} redirect downgrade")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def parse_proxies(proxy_arg: str = "") -> list[str]:
-    """Resolve explicit `--proxy` / `LLMS_TXT_PROXIES` proxy list (empty = direct)."""
+    """Resolve and validate explicit `--proxy` / `LLMS_TXT_PROXIES` proxy list (empty = direct)."""
     raw = (proxy_arg or os.getenv("LLMS_TXT_PROXIES", "")).strip()
     if not raw:
         return []
-    return [p.strip() for p in raw.split(",") if p.strip()]
+    proxies: list[str] = []
+    for item in raw.split(","):
+        p = item.strip()
+        if not p:
+            continue
+        if _has_control_chars(p):
+            raise FetchSecurityError("Control characters are not allowed in proxy URL")
+        scheme = urlparse(p).scheme.lower()
+        if scheme not in _ALLOWED_PROXY_SCHEMES:
+            raise FetchSecurityError(f"Unsupported proxy scheme: {scheme!r}")
+        proxies.append(p)
+    return proxies
 
 
 def fetch_url(
@@ -156,7 +212,7 @@ def fetch_url(
     """Fetch UTF-8 text via stdlib urllib with SSRF guard, ETag conditional GET, and backoff."""
     proxy_list = proxies or []
     via_proxy = bool(proxy_list)
-    if "\r" in etag or "\n" in etag or "\r" in last_modified or "\n" in last_modified:
+    if _has_control_chars(etag) or _has_control_chars(last_modified):
         raise FetchSecurityError("Header control characters are not allowed in conditional headers")
     validate_url(url, allow_private=allow_private, via_proxy=via_proxy)
 
@@ -177,9 +233,16 @@ def fetch_url(
         req = urllib.request.Request(url, headers=headers)
         try:
             with opener.open(req, timeout=timeout) as resp:
+                cl_hdr = resp.headers.get("Content-Length") if resp.headers else None
+                if cl_hdr and cl_hdr.strip().isdigit() and int(cl_hdr.strip()) > max_bytes:
+                    raise ResponseTooLargeError(
+                        f"Content-Length ({cl_hdr.strip()}) exceeded max_bytes limit ({max_bytes} bytes)"
+                    )
                 data = resp.read(max_bytes + 1)
                 if len(data) > max_bytes:
-                    raise ValueError(f"Response exceeded max_bytes limit ({max_bytes} bytes)")
+                    raise ResponseTooLargeError(
+                        f"Response exceeded max_bytes limit ({max_bytes} bytes)"
+                    )
                 return FetchResult(
                     url=resp.geturl(),
                     status=int(getattr(resp, "status", 200)),
@@ -210,7 +273,7 @@ def fetch_url(
                 time.sleep(min(delay, 20.0))
                 continue
             raise
-        except FetchSecurityError:
+        except (FetchSecurityError, ResponseTooLargeError):
             raise
         except (OSError, ValueError) as exc:
             last_err = exc

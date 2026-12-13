@@ -149,6 +149,53 @@ def slice_lines(text: str, *, start_line: int = 1, end_line: int = 0) -> dict[st
     return {"line_start": start, "line_end": end, "total_lines": total, "content": sliced}
 
 
+def _has_unsafe_nested_quantifier(pat: str) -> bool:
+    """Detect catastrophic backtracking triggers (nested quantifiers or quantified backrefs)."""
+    stack: list[bool] = []
+    in_class = False
+    i = 0
+    n = len(pat)
+    while i < n:
+        ch = pat[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pat[i + 1]
+            if not in_class and nxt.isdigit() and nxt != "0" and i + 2 < n and pat[i + 2] in "*+{":
+                return True
+            i += 2
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            i += 1
+            continue
+        if ch == "]" and in_class:
+            in_class = False
+            i += 1
+            continue
+        if in_class:
+            i += 1
+            continue
+        if ch == "(":
+            stack.append(False)
+            i += 1
+            continue
+        if ch == ")":
+            inner_q = stack.pop() if stack else False
+            outer_q = i + 1 < n and pat[i + 1] in "*+{"
+            if inner_q and outer_q:
+                return True
+            if stack and (inner_q or outer_q):
+                stack[-1] = True
+            i += 1
+            continue
+        if ch in "*+{":
+            if stack:
+                stack[-1] = True
+            i += 1
+            continue
+        i += 1
+    return False
+
+
 def grep_markdown(
     text: str,
     pattern: str,
@@ -172,6 +219,8 @@ def grep_markdown(
 
     compiled = None
     if regex:
+        if _has_unsafe_nested_quantifier(pat):
+            raise ValueError("Potentially unsafe nested-quantifier regex pattern")
         flags = 0 if case_sensitive else re.IGNORECASE
         try:
             compiled = re.compile(pat, flags)

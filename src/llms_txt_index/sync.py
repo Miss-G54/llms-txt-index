@@ -51,6 +51,10 @@ def candidate_urls(target_url: str) -> tuple[str | None, str | None]:
     return f"{clean}/llms-full.txt", f"{clean}/llms.txt"
 
 
+def _safe_html_comment(val: str) -> str:
+    return val.replace("\r", " ").replace("\n", " ").replace("-->", "-- >").strip()
+
+
 def export_docs_markdown(export_dir: Path, docs: list[ParsedDoc]) -> int:
     """Write parsed docs to disk as clean `.md` files with source header comments."""
     written = 0
@@ -60,7 +64,9 @@ def export_docs_markdown(export_dir: Path, docs: list[ParsedDoc]) -> int:
         if root not in target.parents:
             raise ValueError(f"Refusing path traversal outside export_dir: {doc.path}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        payload = f"<!-- source: {doc.url} -->\n<!-- title: {doc.title} -->\n\n{doc.content}\n"
+        safe_url = _safe_html_comment(doc.url)
+        safe_title = _safe_html_comment(doc.title)
+        payload = f"<!-- source: {safe_url} -->\n<!-- title: {safe_title} -->\n\n{doc.content}\n"
         if target.exists() and target.read_text(encoding="utf-8", errors="replace") == payload:
             continue
         target.write_text(payload, encoding="utf-8")
@@ -85,8 +91,12 @@ def ingest_local(
 
     if path.is_dir():
         mode = "local-dir"
+        root = path.resolve()
         for md in sorted(path.rglob("*.md")):
-            body = md.read_text(encoding="utf-8", errors="replace").strip()
+            resolved = md.resolve()
+            if root not in resolved.parents or not resolved.is_file():
+                continue
+            body = resolved.read_text(encoding="utf-8", errors="replace").strip()
             if not body:
                 continue
             rel = md.relative_to(path).as_posix()
@@ -99,7 +109,7 @@ def ingest_local(
                 ParsedDoc(
                     path=f"{source}/{rel}",
                     source=source,
-                    url=f"file://{md.resolve()}",
+                    url=f"file://{resolved}",
                     title=title,
                     summary=extract_summary(body),
                     content=body,
@@ -111,16 +121,24 @@ def ingest_local(
         docs, _ = split_llms_full(source, raw)
         if not docs and toc:
             mode = "local-llms-txt"
+            root = path.parent.resolve()
             for entry in toc:
-                if entry.url.startswith(("http://", "https://")):
+                raw_ref = entry.url.strip()
+                if (
+                    not raw_ref
+                    or raw_ref.startswith(("http://", "https://", "file://", "/"))
+                    or "\\" in raw_ref
+                ):
                     continue
-                linked = (path.parent / entry.url).resolve()
+                linked = (root / raw_ref).resolve()
+                if root not in linked.parents:
+                    continue
                 if linked.is_file():
                     body = linked.read_text(encoding="utf-8", errors="replace").strip()
                     if body:
                         docs.append(
                             ParsedDoc(
-                                path=url_to_rel_path(source, entry.url, fallback_title=entry.title),
+                                path=url_to_rel_path(source, raw_ref, fallback_title=entry.title),
                                 source=source,
                                 url=f"file://{linked}",
                                 title=entry.title,

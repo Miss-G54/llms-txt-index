@@ -8,14 +8,12 @@ from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote as _url_quote
 
+from llms_txt_index import doc_views as _views
 from llms_txt_index import notes_store as _ann
-from llms_txt_index.links import collect_reference_defs, extract_links
-from llms_txt_index.outline import extract_outline, grep_markdown, slice_lines, slice_section
 from llms_txt_index.parser import ParsedDoc
 from llms_txt_index.query_utils import sanitize_fts5_query
-from llms_txt_index.snippets import extract_code_blocks
-from llms_txt_index.tables import extract_tables
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "llms-txt-index" / "docs.db"
 
@@ -32,7 +30,8 @@ class DocsIndex:
 
     def connect(self) -> sqlite3.Connection:
         if self.read_only:
-            uri = f"file:{self.db_path.resolve()}?mode=ro"
+            encoded_path = _url_quote(str(self.db_path.resolve()), safe="/:")
+            uri = f"file:{encoded_path}?mode=ro"
             conn = sqlite3.connect(uri, uri=True)
         else:
             conn = sqlite3.connect(str(self.db_path))
@@ -292,19 +291,7 @@ class DocsIndex:
 
     def get_outline(self, path_or_url: str) -> dict[str, Any] | None:
         fetched = self._fetch_doc_row(path_or_url)
-        if fetched is None:
-            return None
-        doc, _ = fetched
-        headings = extract_outline(doc["content"])
-        return {
-            "path": doc["path"],
-            "source": doc["source"],
-            "url": doc["url"],
-            "title": doc["title"],
-            "total_chars": len(doc["content"]),
-            "heading_count": len(headings),
-            "headings": headings,
-        }
+        return _views.build_outline_view(fetched[0]) if fetched is not None else None
 
     def get_doc(
         self,
@@ -320,74 +307,15 @@ class DocsIndex:
         fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
         if fetched is None:
             return None
-        doc, ann = fetched
-        raw_content = doc["content"]
-        sec_query = (section or "").strip()
-        if sec_query:
-            matched = slice_section(raw_content, sec_query)
-            if matched is None:
-                doc["content"] = ""
-                doc["total_chars"] = 0
-                doc["offset"] = 0
-                doc["truncated"] = False
-                doc["section_not_found"] = sec_query
-                doc["available_sections"] = [h["slug"] for h in extract_outline(raw_content)]
-                if ann is not None:
-                    doc["annotation"] = ann
-                return doc
-            doc["matched_section"] = {k: v for k, v in matched.items() if k != "content"}
-            raw_content = matched["content"]
-
-        if (start_line and int(start_line) > 0) or (end_line and int(end_line) > 0):
-            ls = slice_lines(raw_content, start_line=int(start_line or 1), end_line=int(end_line or 0))
-            raw_content = ls["content"]
-            doc["line_start"] = ls["line_start"]
-            doc["line_end"] = ls["line_end"]
-            doc["total_lines"] = ls["total_lines"]
-
-        full_len = len(raw_content)
-        start = max(0, int(offset or 0))
-        chunk = raw_content[start : start + max_chars] if (max_chars and max_chars > 0) else raw_content[start:]
-        doc["content"] = chunk
-        doc["total_chars"] = full_len
-        doc["offset"] = start
-        doc["truncated"] = (start + len(chunk)) < full_len
-        if ann is not None:
-            doc["annotation"] = ann
-        return doc
-
-    def _resolve_doc_section(
-        self,
-        path_or_url: str,
-        section: str = "",
-        *,
-        with_annotation: bool = False,
-    ) -> tuple[dict[str, Any], dict[str, Any] | None, str, int, dict[str, Any] | None] | None:
-        """Fetch doc and optional annotation, slicing to a requested Markdown section."""
-        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
-        if fetched is None:
-            return None
-        doc, ann = fetched
-        target_text = doc["content"]
-        line_offset = 0
-        sec_query = (section or "").strip()
-        if sec_query:
-            matched = slice_section(target_text, sec_query)
-            if matched is None:
-                missing_meta = {
-                    "path": doc["path"],
-                    "source": doc["source"],
-                    "url": doc["url"],
-                    "title": doc["title"],
-                    "section_not_found": sec_query,
-                    "available_sections": [h["slug"] for h in extract_outline(target_text)],
-                }
-                if ann is not None:
-                    missing_meta["annotation"] = ann
-                return doc, ann, "", 0, missing_meta
-            target_text = matched["content"]
-            line_offset = matched["line_start"] - 1
-        return doc, ann, target_text, line_offset, None
+        return _views.build_doc_view(
+            fetched[0],
+            fetched[1],
+            offset=offset,
+            max_chars=max_chars,
+            section=section,
+            start_line=start_line,
+            end_line=end_line,
+        )
 
     def grep_doc(
         self,
@@ -401,32 +329,19 @@ class DocsIndex:
         max_matches: int = 20,
         with_annotation: bool = False,
     ) -> dict[str, Any] | None:
-        """Grep inside an indexed document (or section) with line numbers and context."""
-        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
-        if scoped is None:
+        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
+        if fetched is None:
             return None
-        doc, ann, target_text, line_offset, missing_meta = scoped
-        if missing_meta is not None:
-            missing_meta["total_matches"] = 0
-            missing_meta["matches"] = []
-            return missing_meta
-
-        res = grep_markdown(
-            target_text,
+        return _views.build_grep_view(
+            fetched[0],
+            fetched[1],
             pattern,
+            section=section,
             regex=regex,
             case_sensitive=case_sensitive,
             context_lines=context_lines,
             max_matches=max_matches,
-            line_offset=line_offset,
         )
-        res["path"] = doc["path"]
-        res["source"] = doc["source"]
-        res["url"] = doc["url"]
-        res["title"] = doc["title"]
-        if ann is not None:
-            res["annotation"] = ann
-        return res
 
     def tables_doc(
         self,
@@ -437,34 +352,12 @@ class DocsIndex:
         max_tables: int = 20,
         with_annotation: bool = False,
     ) -> dict[str, Any] | None:
-        """Extract structured GFM Markdown tables inside an indexed document (or section)."""
-        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
-        if scoped is None:
+        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
+        if fetched is None:
             return None
-        doc, ann, target_text, line_offset, missing_meta = scoped
-        if missing_meta is not None:
-            missing_meta["total_tables"] = 0
-            missing_meta["tables"] = []
-            return missing_meta
-
-        tables = extract_tables(
-            target_text,
-            query=query,
-            line_offset=line_offset,
-            max_tables=max_tables,
+        return _views.build_tables_view(
+            fetched[0], fetched[1], section=section, query=query, max_tables=max_tables
         )
-        res: dict[str, Any] = {
-            "path": doc["path"],
-            "source": doc["source"],
-            "url": doc["url"],
-            "title": doc["title"],
-            "query": query,
-            "total_tables": len(tables),
-            "tables": tables,
-        }
-        if ann is not None:
-            res["annotation"] = ann
-        return res
 
     def links_doc(
         self,
@@ -477,49 +370,27 @@ class DocsIndex:
         max_links: int = 100,
         with_annotation: bool = False,
     ) -> dict[str, Any] | None:
-        """Extract Markdown links inside an indexed document and resolve internal cross-doc paths."""
-        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
-        if scoped is None:
+        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
+        if fetched is None:
             return None
-        doc, ann, target_text, line_offset, missing_meta = scoped
-        if missing_meta is not None:
-            missing_meta["total_links"] = 0
-            missing_meta["counts_by_kind"] = {}
-            missing_meta["links"] = []
-            return missing_meta
-
+        doc, ann = fetched
         with closing(self.connect()) as conn:
             known_paths = {
-                r["path"] for r in conn.execute("SELECT path FROM docs WHERE source = ?", (doc["source"],)).fetchall()
+                r["path"]
+                for r in conn.execute(
+                    "SELECT path FROM docs WHERE source = ?", (doc["source"],)
+                ).fetchall()
             }
-        links = extract_links(
-            target_text,
-            doc_path=doc["path"],
-            known_paths=known_paths,
-            ref_defs=collect_reference_defs(doc["content"]),
+        return _views.build_links_view(
+            doc,
+            ann,
+            known_paths,
+            section=section,
             kind=kind,
             query=query,
             include_images=include_images,
-            line_offset=line_offset,
             max_links=max_links,
         )
-        counts: dict[str, int] = {}
-        for item in links:
-            counts[item["kind"]] = counts.get(item["kind"], 0) + 1
-        res: dict[str, Any] = {
-            "path": doc["path"],
-            "source": doc["source"],
-            "url": doc["url"],
-            "title": doc["title"],
-            "kind": kind,
-            "query": query,
-            "total_links": len(links),
-            "counts_by_kind": counts,
-            "links": links,
-        }
-        if ann is not None:
-            res["annotation"] = ann
-        return res
 
     def snippets_doc(
         self,
@@ -531,48 +402,20 @@ class DocsIndex:
         max_snippets: int = 50,
         with_annotation: bool = False,
     ) -> dict[str, Any] | None:
-        """Extract fenced code snippets from an indexed document."""
-        scoped = self._resolve_doc_section(path_or_url, section, with_annotation=with_annotation)
-        if scoped is None:
+        fetched = self._fetch_doc_row(path_or_url, with_annotation=with_annotation)
+        if fetched is None:
             return None
-        doc, ann, target_text, line_offset, missing_meta = scoped
-        if missing_meta is not None:
-            missing_meta["total_snippets"] = 0
-            missing_meta["counts_by_lang"] = {}
-            missing_meta["snippets"] = []
-            return missing_meta
-
-        snippets = extract_code_blocks(
-            target_text,
+        return _views.build_snippets_view(
+            fetched[0],
+            fetched[1],
+            section=section,
             lang=lang,
             query=query,
-            line_offset=line_offset,
             max_snippets=max_snippets,
         )
-        counts: dict[str, int] = {}
-        for item in snippets:
-            key_lang = item["lang"] or "plain"
-            counts[key_lang] = counts.get(key_lang, 0) + 1
-        res: dict[str, Any] = {
-            "path": doc["path"],
-            "source": doc["source"],
-            "url": doc["url"],
-            "title": doc["title"],
-            "lang": lang,
-            "query": query,
-            "total_snippets": len(snippets),
-            "counts_by_lang": counts,
-            "snippets": snippets,
-        }
-        if ann is not None:
-            res["annotation"] = ann
-        return res
 
     def set_annotation(
-        self,
-        doc_key: str,
-        note: str,
-        tags: Iterable[str] | str | None = None,
+        self, doc_key: str, note: str, tags: Iterable[str] | str | None = None
     ) -> dict[str, Any]:
         with closing(self.connect()) as conn:
             return _ann.set_annotation(conn, doc_key, note, tags=tags)
@@ -601,7 +444,6 @@ class DocsIndex:
                 """
             ).fetchall()
             tracked = {r["name"]: dict(r) for r in rows}
-            # Include any docs whose source wasn't explicitly registered in `sources`.
             orphan = conn.execute(
                 "SELECT source, COUNT(*) AS doc_count, MAX(updated_at) AS updated_at "
                 "FROM docs GROUP BY source"
