@@ -155,6 +155,44 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "search_snippets",
+        "description": "Search fenced code snippets across indexed docs by query, source, and language.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query across code blocks and sections."},
+                "source": {"type": "string", "description": "Optional source slug filter.", "default": ""},
+                "lang": {"type": "string", "description": "Optional language filter (e.g. python, bash).", "default": ""},
+                "limit": {"type": "integer", "description": "Max snippets (1-100, default 10).", "default": 10},
+                "max_code_chars": {"type": "integer", "description": "Max chars per snippet (default 4000).", "default": 4000},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "backlinks_doc",
+        "description": "Find all other indexed documents in the same source that link to the given doc path/URL.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_url": {"type": "string", "description": "Target relative doc path or original URL."},
+                "limit": {"type": "integer", "description": "Max backlinks (1-500, default 100).", "default": 100},
+            },
+            "required": ["path_or_url"],
+        },
+    },
+    {
+        "name": "check_links",
+        "description": "Audit internal Markdown links across indexed docs and report targets missing from the index.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Optional source slug filter.", "default": ""},
+                "limit": {"type": "integer", "description": "Max broken links (1-1000, default 200).", "default": 200},
+            },
+        },
+    },
+    {
         "name": "list_sources",
         "description": "List all indexed documentation sources with document counts and URLs.",
         "inputSchema": {"type": "object", "properties": {}},

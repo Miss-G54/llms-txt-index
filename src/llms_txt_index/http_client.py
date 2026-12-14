@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from llms_txt_index import __version__
+from llms_txt_index._version import __version__
 from llms_txt_index.ssrf_guard import (
     FetchSecurityError,
     _has_control_chars,

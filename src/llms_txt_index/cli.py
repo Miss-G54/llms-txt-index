@@ -23,6 +23,11 @@ from llms_txt_index.cli_commands import (
     cmd_sync,
     cmd_tables,
 )
+from llms_txt_index.cli_corpus_commands import (
+    cmd_backlinks,
+    cmd_check_links,
+    cmd_search_snippets,
+)
 from llms_txt_index.cli_parser import build_parser
 from llms_txt_index.http_client import FetchSecurityError
 from llms_txt_index.mcp_server import StdioMCPServer
@@ -46,6 +51,9 @@ _DISPATCH: dict[str, Callable[[Any, DocsIndex], int]] = {
     "tables": cmd_tables,
     "links": cmd_links,
     "snippets": cmd_snippets,
+    "search-snippets": cmd_search_snippets,
+    "backlinks": cmd_backlinks,
+    "check-links": cmd_check_links,
     "list": cmd_list,
     "remove": cmd_remove,
     "stats": cmd_stats,

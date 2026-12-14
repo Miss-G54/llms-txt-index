@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from llms_txt_index import __version__
+from llms_txt_index._version import __version__
 from llms_txt_index.storage import DEFAULT_DB_PATH
 
 
@@ -128,6 +128,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_snip.add_argument("--max-snippets", type=int, default=50)
     p_snip.add_argument("--with-annotations", action="store_true")
     p_snip.add_argument("--json", action="store_true")
+
+    p_ssn = sub.add_parser("search-snippets", help="Search fenced code snippets across indexed docs")
+    p_ssn.add_argument("query", help="Search query across code blocks and section headings")
+    p_ssn.add_argument("--source", default="", help="Optional source slug filter")
+    p_ssn.add_argument("--lang", default="", help="Optional language filter (e.g. py, bash, rust)")
+    p_ssn.add_argument("--limit", type=int, default=10)
+    p_ssn.add_argument("--max-chars", type=int, default=4000)
+    p_ssn.add_argument("--json", action="store_true")
+
+    p_bl = sub.add_parser("backlinks", help="List indexed documents that link to a given doc")
+    p_bl.add_argument("path_or_url", help="Target relative doc path or original URL")
+    p_bl.add_argument("--limit", type=int, default=100)
+    p_bl.add_argument("--json", action="store_true")
+
+    p_chk = sub.add_parser("check-links", help="Audit internal Markdown links for broken targets")
+    p_chk.add_argument("--source", default="", help="Optional source slug filter")
+    p_chk.add_argument("--limit", type=int, default=200)
+    p_chk.add_argument(
+        "--fail-on-broken",
+        action="store_true",
+        help="Exit with code 2 if broken internal links are detected",
+    )
+    p_chk.add_argument("--json", action="store_true")
 
     p_list = sub.add_parser("list", help="List indexed sources or documents")
     p_list.add_argument("--source", default="", help="If set, list docs inside this source")

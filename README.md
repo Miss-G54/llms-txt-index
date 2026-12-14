@@ -17,8 +17,10 @@ Zero-dependency Python (`3.10+` stdlib only) SQLite WAL + FTS5 BM25 indexer and 
 - **Identifier-aware FTS5 search (`v0.2.0`):** Automatic `AND -> OR -> identifier-expanded` fallback splits `CamelCase`, alphanumeric boundaries (`auth0` <-> `auth 0`), and hyphenated/compact names (`node-fetch` <-> `nodefetch`).
 - **Fence-aware Markdown outline & targeted section reader (`v0.3.0`):** Inspect any long doc's heading tree (`outline_doc` / `llms-txt-index outline`) without mistaking `# comments` inside code blocks for headings, then jump straight to a section (`read_doc(..., section="flashattention-2")` / `llms-txt-index read ... --section ...`) to save context tokens.
 - **Line-range slicing & bounded doc grep (`v0.4.0`):** Search lines inside an indexed doc or section with context (`grep_doc` / `llms-txt-index grep PATH PATTERN --section ...`) and slice exact 1-based line ranges (`read_doc(..., start_line=..., end_line=...)` / `llms-txt-index read ... --start-line 10 --end-line 40`).
+- **Structured Markdown extractors (`v0.5.0`):** Extract GFM tables (`tables_doc`), internal/external links (`links_doc`), and fenced code blocks (`snippets_doc`) with section/language/query filters.
+- **Cross-doc snippet search, backlinks & link audits (`v0.6.0`):** Search fenced code examples across an entire indexed source by query & language (`search_snippets` / `llms-txt-index search-snippets`), discover cross-doc incoming links (`backlinks_doc` / `llms-txt-index backlinks`), and audit broken internal Markdown links (`check_links` / `llms-txt-index check-links --fail-on-broken`).
 - **Portable JSON source & annotation manifests (`v0.3.0`):** Share team doc indexes and gotcha notes via `llms-txt-index export-manifest -o llms-sources.json` and hydrate locally with `llms-txt-index import-manifest llms-sources.json`.
-- **Built-in read-only MCP server:** `llms-txt-index serve` speaks JSON-RPC 2.0 over stdio (both newline-delimited JSON and `Content-Length` framing) with `?mode=ro` SQLite isolation — exposing `search_docs`, `outline_doc`, `grep_doc`, `read_doc` (paginated, section-targeted, and line-ranged), `list_sources`, `list_docs`, `list_annotations`, plus opt-in `annotate_doc` (`--allow-annotations`) and MCP `resources/list` / `resources/read`.
+- **Built-in read-only MCP server:** `llms-txt-index serve` speaks JSON-RPC 2.0 over stdio (both newline-delimited JSON and `Content-Length` framing) with `?mode=ro` SQLite isolation — exposing 13 read-only tools (`search_docs`, `outline_doc`, `grep_doc`, `read_doc`, `tables_doc`, `links_doc`, `snippets_doc`, `search_snippets`, `backlinks_doc`, `check_links`, `list_sources`, `list_docs`, `list_annotations`), plus opt-in `annotate_doc` (`--allow-annotations`) and MCP `resources/list` / `resources/read`.
 
 ## Install
 
@@ -46,6 +48,11 @@ llms-txt-index grep transformers/perf_infer_gpu_one.md "attn_implementation" -C 
 llms-txt-index read transformers/perf_infer_gpu_one.md --section "flashattention-2"
 llms-txt-index read transformers/perf_infer_gpu_one.md --start-line 12 --end-line 40
 llms-txt-index read transformers/perf_infer_gpu_one.md --offset 0 --max-chars 4000
+
+# Cross-doc code snippet search, backlinks & broken internal link audit
+llms-txt-index search-snippets "AsyncClient" --lang python --source mydocs
+llms-txt-index backlinks mydocs/guides/auth.md
+llms-txt-index check-links --source mydocs --fail-on-broken
 
 # Export / import portable source + annotation manifests
 llms-txt-index export-manifest -o llms-sources.json
@@ -84,6 +91,12 @@ llms-txt-index serve
 | `outline_doc(path_or_url)` | Fence-aware Markdown heading tree (slugs, levels, line ranges, char lengths) |
 | `grep_doc(path_or_url, pattern, section?, regex?, context_lines?, max_matches?)` | Substring or bounded regex line search inside a doc/section with context lines |
 | `read_doc(path_or_url, section?, start_line?, end_line?, offset?, max_chars?, with_annotation?)` | Paginated, section-targeted, or line-ranged Markdown reader (`matched_section`, `truncated`, `total_chars`, saved annotation) |
+| `tables_doc(path_or_url, section?, query?, max_tables?, with_annotation?)` | Extract structured GFM Markdown tables (headers, rows, records, line ranges) |
+| `links_doc(path_or_url, section?, kind?, query?, include_images?, max_links?)` | Extract external/internal/anchor links and check whether internal targets are indexed |
+| `snippets_doc(path_or_url, section?, lang?, query?, max_snippets?)` | Extract fenced code blocks from a doc filtered by section, language, or substring |
+| `search_snippets(query, source?, lang?, limit?, max_code_chars?)` | Cross-document fenced code snippet search scored by FTS5 + term/language match |
+| `backlinks_doc(path_or_url, limit?)` | Find all other indexed documents in the same source linking to the target doc |
+| `check_links(source?, limit?)` | Audit internal Markdown links across indexed docs and report missing targets |
 | `list_sources()` | Lists all indexed sources, origins, sync modes, and doc counts |
 | `list_docs(source?, limit?, offset?)` | Lists indexed document paths and titles |
 | `list_annotations(source?)` | Lists saved local agent annotations |

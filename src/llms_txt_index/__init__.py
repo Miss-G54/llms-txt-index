@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-__version__ = "0.5.0"
-
+from llms_txt_index._version import __version__
+from llms_txt_index.corpus_views import (
+    check_broken_links,
+    find_doc_backlinks,
+    search_corpus_snippets,
+)
 from llms_txt_index.manifest import export_manifest, import_manifest
 from llms_txt_index.outline import (
     extract_outline,
@@ -21,13 +25,16 @@ __all__ = [
     "ParsedDoc",
     "TocEntry",
     "__version__",
+    "check_broken_links",
     "expand_identifier_tokens",
     "export_manifest",
     "extract_outline",
+    "find_doc_backlinks",
     "grep_markdown",
     "import_manifest",
     "parse_llms_txt",
     "sanitize_fts5_query",
+    "search_corpus_snippets",
     "slice_lines",
     "slice_section",
     "slugify_heading",

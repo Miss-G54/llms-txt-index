@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from typing import Any, BinaryIO
 
-from llms_txt_index import __version__
+from llms_txt_index._version import __version__
 from llms_txt_index.mcp_protocol import (
     MAX_RPC_BODY_BYTES,
     PROTOCOL_VERSION,
@@ -149,6 +149,38 @@ class StdioMCPServer:
             if outline is None:
                 return tool_error(f"Document not found: {key}")
             return tool_json(outline)
+
+        if name == "search_snippets":
+            query = parse_str(args, "query").strip()
+            if not query:
+                return tool_error("Missing required argument: query")
+            res = self.index.search_snippets(
+                query,
+                source=parse_str(args, "source"),
+                lang=parse_str(args, "lang"),
+                limit=parse_int(args, "limit", 10, min_val=1, max_val=100),
+                max_code_chars=parse_int(args, "max_code_chars", 4000, min_val=0, max_val=50_000),
+            )
+            return tool_json(res)
+
+        if name == "backlinks_doc":
+            key = parse_str(args, "path_or_url").strip()
+            if not key:
+                return tool_error("Missing required argument: path_or_url")
+            res = self.index.backlinks_doc(
+                key,
+                limit=parse_int(args, "limit", 100, min_val=1, max_val=500),
+            )
+            if res is None:
+                return tool_error(f"Document not found: {key}")
+            return tool_json(res)
+
+        if name == "check_links":
+            res = self.index.check_links(
+                source=parse_str(args, "source"),
+                limit=parse_int(args, "limit", 200, min_val=1, max_val=1000),
+            )
+            return tool_json(res)
 
         if name == "list_sources":
             sources = self.index.list_sources()

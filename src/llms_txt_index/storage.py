@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from llms_txt_index import corpus_views as _corpus
 from llms_txt_index import doc_views as _views
 from llms_txt_index import notes_store as _ann
 from llms_txt_index.parser import ParsedDoc
@@ -349,6 +350,30 @@ class DocsIndex:
             query=query,
             max_snippets=max_snippets,
         )
+
+    def search_snippets(
+        self,
+        query: str,
+        *,
+        source: str = "",
+        lang: str = "",
+        limit: int = 10,
+        max_code_chars: int = 4000,
+    ) -> dict[str, Any]:
+        return _corpus.search_corpus_snippets(
+            self,
+            query,
+            source=source,
+            lang=lang,
+            limit=limit,
+            max_code_chars=max_code_chars,
+        )
+
+    def backlinks_doc(self, path_or_url: str, *, limit: int = 100) -> dict[str, Any] | None:
+        return _corpus.find_doc_backlinks(self, path_or_url, limit=limit)
+
+    def check_links(self, *, source: str = "", limit: int = 200) -> dict[str, Any]:
+        return _corpus.check_broken_links(self, source=source, limit=limit)
 
     def set_annotation(
         self, doc_key: str, note: str, tags: Iterable[str] | str | None = None
