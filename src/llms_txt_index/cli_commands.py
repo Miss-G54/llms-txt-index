@@ -57,39 +57,34 @@ def cmd_add(args: argparse.Namespace, index: DocsIndex) -> int:
 
 
 def cmd_sync(args: argparse.Namespace, index: DocsIndex) -> int:
-    sources = index.list_sources()
+    from llms_txt_index.batch_sync import parse_sources_file, sync_batch
+
+    src_file = getattr(args, "file", "") or ""
+    if src_file:
+        sources = parse_sources_file(src_file)
+    else:
+        sources = index.list_sources()
     if args.source:
         sources = [s for s in sources if s["name"] == args.source.strip().lower()]
         if not sources:
             print(f"error: unknown source: {args.source}", file=sys.stderr)
             return 2
     proxies = parse_proxies(args.proxy)
-    results = []
-    for src in sources:
-        origin = src.get("origin_url", "")
-        if not origin:
-            continue
-        if origin.startswith(("http://", "https://")):
-            res = sync_remote(
-                origin,
-                source=src["name"],
-                index=index,
-                proxies=proxies,
-                workers=args.workers,
-                max_pages=args.max_pages,
-                prune=args.prune,
-                force=args.force,
-                allow_private=args.allow_private,
-            )
-        else:
-            p = Path(origin)
-            if not p.exists():
-                results.append({"source": src["name"], "error": f"missing local path: {origin}"})
-                continue
-            res = ingest_local(p, source=src["name"], index=index, prune=args.prune)
-        results.append(res)
+    summary = sync_batch(
+        sources,
+        index,
+        jobs=int(getattr(args, "jobs", 4) or 4),
+        proxies=proxies,
+        workers=args.workers,
+        max_pages=args.max_pages,
+        prune=args.prune,
+        force=args.force,
+        allow_private=args.allow_private,
+        fail_fast=bool(getattr(args, "fail_fast", False)),
+    )
+    results = summary["results"]
     if args.json:
-        print(json.dumps(results, ensure_ascii=False, indent=2))
+        print(json.dumps(summary if src_file else results, ensure_ascii=False, indent=2))
     else:
         for res in results:
             if "error" in res:
@@ -103,7 +98,12 @@ def cmd_sync(args: argparse.Namespace, index: DocsIndex) -> int:
                     f"(+{up['inserted']} ~{up['updated']} ={up['unchanged']} -{up['deleted']}) "
                     f"in {res['elapsed_s']}s"
                 )
-    return 0
+        if len(results) > 1 or summary["failed"] > 0:
+            print(
+                f"Batch summary: ok={summary['ok']} not_modified={summary['not_modified']} "
+                f"failed={summary['failed']} in {summary['elapsed_s']}s"
+            )
+    return 1 if summary["failed"] > 0 else 0
 
 
 def cmd_annotate(args: argparse.Namespace, index: DocsIndex) -> int:

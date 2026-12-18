@@ -49,13 +49,17 @@ class StdioMCPServer:
             query = parse_str(args, "query").strip()
             if not query:
                 return tool_error("Missing required argument: query")
+            match_mode = parse_str(args, "match_mode", "auto").strip().lower() or "auto"
+            if match_mode not in {"auto", "and", "or", "hybrid"}:
+                return tool_error(f"Invalid match_mode: {match_mode}")
             hits = self.index.search(
                 query,
                 source=parse_str(args, "source"),
                 limit=parse_int(args, "limit", 5, min_val=1, max_val=50),
+                match_mode=match_mode,
                 with_annotations=parse_bool(args, "with_annotations", True),
             )
-            return tool_json({"query": query, "count": len(hits), "hits": hits})
+            return tool_json({"query": query, "match_mode": match_mode, "count": len(hits), "hits": hits})
 
         if name == "read_doc":
             key = parse_str(args, "path_or_url").strip()

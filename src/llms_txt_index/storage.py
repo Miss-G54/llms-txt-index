@@ -188,7 +188,12 @@ class DocsIndex:
         lim = max(1, min(int(limit or 5), 50))
         src = (source or "").strip().lower()
         hits: list[dict[str, Any]] = []
-        if match_mode == "or":
+        if match_mode == "hybrid":
+            from llms_txt_index.hybrid_search import hybrid_search
+
+            with closing(self.connect()) as conn:
+                hits = hybrid_search(conn, query, source=src, limit=lim)
+        elif match_mode == "or":
             fts_q = sanitize_fts5_query(query, joiner=" OR ")
             hits = self._run_fts(fts_q, src, lim) if fts_q else []
         else:

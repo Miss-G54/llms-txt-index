@@ -21,6 +21,12 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "description": "Max hits to return (1-50, default 5).",
                     "default": 5,
                 },
+                "match_mode": {
+                    "type": "string",
+                    "enum": ["auto", "and", "or", "hybrid"],
+                    "description": "Matching mode: auto (BM25 cascade), and, or, or hybrid (RRF + phrase + trigram).",
+                    "default": "auto",
+                },
                 "with_annotations": {
                     "type": "boolean",
                     "description": "Attach saved local agent annotations to matched docs (default true).",

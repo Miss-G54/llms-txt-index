@@ -67,6 +67,42 @@ CREATE TRIGGER IF NOT EXISTS docs_au AFTER UPDATE ON docs BEGIN
 END;
 """
 
+TRIGRAM_SCHEMA_DDL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts_trigram USING fts5(
+    title,
+    summary,
+    content,
+    content=docs,
+    content_rowid=id,
+    tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS docs_tri_ai AFTER INSERT ON docs BEGIN
+    INSERT INTO docs_fts_trigram(rowid, title, summary, content)
+    VALUES (new.id, new.title, new.summary, new.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS docs_tri_ad AFTER DELETE ON docs BEGIN
+    INSERT INTO docs_fts_trigram(docs_fts_trigram, rowid, title, summary, content)
+    VALUES('delete', old.id, old.title, old.summary, old.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS docs_tri_au AFTER UPDATE ON docs BEGIN
+    INSERT INTO docs_fts_trigram(docs_fts_trigram, rowid, title, summary, content)
+    VALUES('delete', old.id, old.title, old.summary, old.content);
+    INSERT INTO docs_fts_trigram(rowid, title, summary, content)
+    VALUES (new.id, new.title, new.summary, new.content);
+END;
+"""
+
+
+def has_trigram_index(conn: sqlite3.Connection) -> bool:
+    """Return True if the optional `docs_fts_trigram` FTS5 table exists in this DB."""
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='docs_fts_trigram' LIMIT 1"
+    ).fetchone()
+    return row is not None
+
 
 def open_connection(db_path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     """Open a SQLite connection with busy_timeout and WAL (for writable mode)."""
@@ -84,10 +120,19 @@ def open_connection(db_path: Path, *, read_only: bool = False) -> sqlite3.Connec
 
 
 def init_schema(db_path: Path) -> None:
-    """Initialize docs, sources, FTS5, and annotations tables."""
+    """Initialize docs, sources, FTS5, optional trigram FTS5, and annotations tables."""
     with closing(open_connection(db_path, read_only=False)) as conn:
+        had_trigram = has_trigram_index(conn)
         conn.executescript(DOCS_SCHEMA_DDL)
         conn.executescript(_ann.ANNOTATIONS_DDL)
+        try:
+            conn.executescript(TRIGRAM_SCHEMA_DDL)
+            if not had_trigram:
+                doc_cnt = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+                if doc_cnt > 0:
+                    conn.execute("INSERT INTO docs_fts_trigram(docs_fts_trigram) VALUES('rebuild')")
+        except sqlite3.OperationalError:
+            pass
         conn.commit()
 
 

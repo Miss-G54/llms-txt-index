@@ -38,6 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sync = sub.add_parser("sync", help="Re-sync tracked sources using stored URLs & ETags")
     p_sync.add_argument("--source", default="", help="Sync only this source slug")
+    p_sync.add_argument("--file", default="", help="Batch sources file (.txt/.json with URLs or slug=url)")
+    p_sync.add_argument("--jobs", type=int, default=4, help="Concurrent source sync jobs (default: 4)")
+    p_sync.add_argument("--fail-fast", action="store_true", help="Stop batch sync on first error")
     p_sync.add_argument("--proxy", default="", help="HTTP proxy URL (or comma-separated pool)")
     p_sync.add_argument("--workers", type=int, default=4)
     p_sync.add_argument("--max-pages", type=int, default=200)
@@ -50,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("query", help="Search query")
     p_search.add_argument("--source", default="", help="Filter by source slug")
     p_search.add_argument("--limit", type=int, default=5)
-    p_search.add_argument("--match", choices=("auto", "and", "or"), default="auto")
+    p_search.add_argument("--match", choices=("auto", "and", "or", "hybrid"), default="auto")
     p_search.add_argument("--with-annotations", action="store_true", help="Include saved notes")
     p_search.add_argument("--json", action="store_true")
 

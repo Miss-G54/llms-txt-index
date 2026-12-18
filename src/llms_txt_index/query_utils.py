@@ -82,3 +82,36 @@ def sanitize_fts5_query(
             if len(safe) >= limit:
                 return joiner.join(safe)
     return joiner.join(safe)
+
+
+def build_phrase_query(query: str, *, max_tokens: int = 8) -> str:
+    """Build a safe exact-phrase FTS5 query when at least 2 tokens are present."""
+    if not query:
+        return ""
+    cleaned = query.replace('"', " ").replace("'", " ")
+    toks = [t.strip(".-") for t in _TOKEN_RE.findall(cleaned) if t.strip(".-")]
+    if len(toks) < 2:
+        return ""
+    phrase = " ".join(toks[:max_tokens])
+    return f'"{phrase}"'
+
+
+def build_trigram_query(query: str, *, max_tokens: int = 8) -> str:
+    """Build a safe FTS5 trigram OR query using tokens of length >= 3."""
+    if not query:
+        return ""
+    cleaned = query.replace('"', " ").replace("'", " ")
+    seen: set[str] = set()
+    parts: list[str] = []
+    for raw in _TOKEN_RE.findall(cleaned):
+        tok = raw.strip(".-")
+        if len(tok) < 3:
+            continue
+        low = tok.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        parts.append(f'"{tok}"')
+        if len(parts) >= max_tokens:
+            break
+    return " OR ".join(parts)
