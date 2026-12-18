@@ -24,8 +24,10 @@ from llms_txt_index.cli_commands import (
     cmd_tables,
 )
 from llms_txt_index.cli_corpus_commands import (
+    cmd_audit,
     cmd_backlinks,
     cmd_check_links,
+    cmd_generate,
     cmd_search_snippets,
 )
 from llms_txt_index.cli_parser import build_parser
@@ -54,6 +56,7 @@ _DISPATCH: dict[str, Callable[[Any, DocsIndex], int]] = {
     "search-snippets": cmd_search_snippets,
     "backlinks": cmd_backlinks,
     "check-links": cmd_check_links,
+    "audit": cmd_audit,
     "list": cmd_list,
     "remove": cmd_remove,
     "stats": cmd_stats,
@@ -64,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
     try:
+        if args.command == "generate":
+            return cmd_generate(args)
         if args.command == "serve":
             if not args.db.exists():
                 DocsIndex(args.db)

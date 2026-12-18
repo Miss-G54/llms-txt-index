@@ -64,6 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_read.add_argument("--end-line", type=int, default=0, help="1-indexed inclusive end line")
     p_read.add_argument("--offset", type=int, default=0)
     p_read.add_argument("--max-chars", type=int, default=0)
+    p_read.add_argument(
+        "--sanitize",
+        action="store_true",
+        help="Strip invisible Unicode Tag/BiDi smuggling and redact suspicious HTML comment directives",
+    )
     p_read.add_argument("--with-annotations", action="store_true", help="Include saved note")
     p_read.add_argument("--json", action="store_true")
 
@@ -154,6 +159,50 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with code 2 if broken internal links are detected",
     )
     p_chk.add_argument("--json", action="store_true")
+
+    p_aud = sub.add_parser(
+        "audit",
+        help="Audit indexed docs for indirect prompt-injection, Unicode Tag smuggling & exfil beacons",
+    )
+    p_aud.add_argument("--source", default="", help="Optional source slug filter")
+    p_aud.add_argument(
+        "--min-severity",
+        choices=("low", "medium", "high"),
+        default="low",
+        help="Minimum finding severity to report (default: low)",
+    )
+    p_aud.add_argument(
+        "--format",
+        choices=("text", "json", "sarif"),
+        default="text",
+        help="Output format: text, json, or sarif (SARIF 2.1.0)",
+    )
+    p_aud.add_argument(
+        "--fail-on",
+        choices=("none", "low", "medium", "high"),
+        default="none",
+        help="Exit with code 2 if findings at or above this severity exist",
+    )
+    p_aud.add_argument("--limit", type=int, default=500)
+    p_aud.add_argument("--json", action="store_true", help="Alias for --format json")
+
+    p_gen = sub.add_parser(
+        "generate",
+        help="Generate spec-compliant llms.txt (and optional llms-full.txt) from a local Markdown dir",
+    )
+    p_gen.add_argument("root_dir", type=Path, help="Local documentation directory to scan")
+    p_gen.add_argument("--title", default="", help="Project title for H1 header")
+    p_gen.add_argument("--summary", default="", help="One-line blockquote summary")
+    p_gen.add_argument("--base-url", default="", help="Base URL prefix for generated doc links")
+    p_gen.add_argument("--max-files", type=int, default=500, help="Max Markdown files to include")
+    p_gen.add_argument("-o", "--output", type=Path, default=None, help="Write llms.txt to file")
+    p_gen.add_argument(
+        "--full-output",
+        type=Path,
+        default=None,
+        help="Also write concatenated llms-full.txt to this file",
+    )
+    p_gen.add_argument("--json", action="store_true", help="Print generation summary JSON")
 
     p_list = sub.add_parser("list", help="List indexed sources or documents")
     p_list.add_argument("--source", default="", help="If set, list docs inside this source")

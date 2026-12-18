@@ -76,6 +76,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "description": "Attach saved local agent annotation if present (default true).",
                     "default": True,
                 },
+                "sanitize": {
+                    "type": "boolean",
+                    "description": "Strip invisible Unicode Tag/BiDi smuggling and redact suspicious HTML comment directives (default false).",
+                    "default": False,
+                },
             },
             "required": ["path_or_url"],
         },
@@ -195,6 +200,23 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {
                 "source": {"type": "string", "description": "Optional source slug filter.", "default": ""},
                 "limit": {"type": "integer", "description": "Max broken links (1-1000, default 200).", "default": 200},
+            },
+        },
+    },
+    {
+        "name": "audit_docs",
+        "description": "Scan indexed Markdown docs for indirect prompt-injection, invisible Unicode Tag smuggling, BiDi spoofing, hidden HTML directives, and exfiltration beacons.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Optional source slug filter.", "default": ""},
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high"],
+                    "description": "Minimum severity threshold (default 'low').",
+                    "default": "low",
+                },
+                "limit": {"type": "integer", "description": "Max findings to return (1-2000, default 200).", "default": 200},
             },
         },
     },

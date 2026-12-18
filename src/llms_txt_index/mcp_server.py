@@ -20,6 +20,7 @@ from llms_txt_index.mcp_protocol import (
     write_rpc_message,
 )
 from llms_txt_index.mcp_specs import ANNOTATE_TOOL_SPEC, TOOLS_SPEC
+from llms_txt_index.prompt_hygiene import audit_corpus, sanitize_markdown
 from llms_txt_index.storage import DocsIndex
 
 _RESOURCE_PREFIX = "llms-doc:///"
@@ -76,6 +77,9 @@ class StdioMCPServer:
             )
             if doc is None:
                 return tool_error(f"Document not found: {key}")
+            if parse_bool(args, "sanitize", False) and isinstance(doc.get("content"), str):
+                clean_md, stats = sanitize_markdown(doc["content"])
+                doc = {**doc, "content": clean_md, "sanitized": True, "sanitized_stats": stats}
             return tool_json(doc)
 
         if name == "grep_doc":
@@ -183,6 +187,18 @@ class StdioMCPServer:
             res = self.index.check_links(
                 source=parse_str(args, "source"),
                 limit=parse_int(args, "limit", 200, min_val=1, max_val=1000),
+            )
+            return tool_json(res)
+
+        if name == "audit_docs":
+            min_sev = parse_str(args, "min_severity").strip().lower() or "low"
+            if min_sev not in ("low", "medium", "high"):
+                return tool_error("Invalid min_severity: must be 'low', 'medium', or 'high'")
+            res = audit_corpus(
+                self.index,
+                source=parse_str(args, "source"),
+                min_severity=min_sev,
+                limit=parse_int(args, "limit", 200, min_val=1, max_val=2000),
             )
             return tool_json(res)
 

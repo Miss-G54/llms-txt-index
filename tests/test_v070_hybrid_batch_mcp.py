@@ -15,7 +15,7 @@ from llms_txt_index.storage import DocsIndex
 
 
 def test_hybrid_search_rrf_phrase_and_trigram_substring(tmp_path: Path) -> None:
-    assert __version__ == "0.7.0"
+    assert tuple(int(p) for p in __version__.split(".")[:3]) >= (0, 7, 0)
     db = tmp_path / "docs.db"
     idx = DocsIndex(db)
     idx.upsert_docs(

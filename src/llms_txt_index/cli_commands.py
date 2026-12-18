@@ -9,6 +9,7 @@ from pathlib import Path
 
 from llms_txt_index.http_client import parse_proxies
 from llms_txt_index.manifest import export_manifest, import_manifest
+from llms_txt_index.prompt_hygiene import sanitize_markdown
 from llms_txt_index.storage import DocsIndex
 from llms_txt_index.sync import infer_source_name, ingest_local, sync_remote
 
@@ -232,6 +233,9 @@ def cmd_read(args: argparse.Namespace, index: DocsIndex) -> int:
     if doc is None:
         print(f"error: document not found: {args.path_or_url}", file=sys.stderr)
         return 1
+    if getattr(args, "sanitize", False) and isinstance(doc.get("content"), str):
+        clean_md, stats = sanitize_markdown(doc["content"])
+        doc = {**doc, "content": clean_md, "sanitized": True, "sanitized_stats": stats}
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, indent=2))
     else:

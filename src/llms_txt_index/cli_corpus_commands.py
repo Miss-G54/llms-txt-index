@@ -6,6 +6,13 @@ import json
 import sys
 from typing import Any
 
+from llms_txt_index._version import __version__
+from llms_txt_index.generator import generate_llms_txt
+from llms_txt_index.prompt_hygiene import (
+    SEVERITY_RANK,
+    audit_corpus,
+    findings_to_sarif,
+)
 from llms_txt_index.storage import DocsIndex
 
 
@@ -63,4 +70,74 @@ def cmd_check_links(args: Any, index: DocsIndex) -> int:
             )
     if getattr(args, "fail_on_broken", False) and res["broken_count"] > 0:
         return 2
+    return 0
+
+
+def cmd_audit(args: Any, index: DocsIndex) -> int:
+    res = audit_corpus(
+        index,
+        source=args.source,
+        min_severity=args.min_severity,
+        limit=args.limit,
+    )
+    fmt = "json" if getattr(args, "json", False) else getattr(args, "format", "text")
+    if fmt == "sarif":
+        sarif = findings_to_sarif(res, tool_version=__version__)
+        print(json.dumps(sarif, indent=2, ensure_ascii=False))
+    elif fmt == "json":
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        sc = res["severity_counts"]
+        print(
+            f"# Prompt Hygiene Audit: docs={res['docs_scanned']} | affected={res['affected_docs']} "
+            f"| findings={res['finding_count']} (high={sc['high']}, medium={sc['medium']}, low={sc['low']})"
+        )
+        for item in res["findings"]:
+            print(
+                f"  [{item['severity'].upper()}] {item['rule_id']} "
+                f"{item['path']}:L{item['line']} — {item['message']}"
+            )
+    fail_on = getattr(args, "fail_on", "none")
+    if fail_on and fail_on != "none":
+        threshold = SEVERITY_RANK.get(fail_on, 3)
+        for sev, rank in SEVERITY_RANK.items():
+            if rank >= threshold and res["severity_counts"].get(sev, 0) > 0:
+                return 2
+    return 0
+
+
+def cmd_generate(args: Any) -> int:
+    include_full = bool(getattr(args, "full_output", None))
+    res = generate_llms_txt(
+        args.root_dir,
+        title=args.title,
+        summary=args.summary,
+        base_url=args.base_url,
+        max_files=args.max_files,
+        include_full=include_full,
+    )
+    out_path = getattr(args, "output", None)
+    full_path = getattr(args, "full_output", None)
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(res["llms_txt"], encoding="utf-8")
+    if full_path is not None:
+        full_path.parent.mkdir(parents=True, exist_ok=True)
+        full_path.write_text(res["llms_full_txt"], encoding="utf-8")
+
+    if getattr(args, "json", False):
+        payload = {k: v for k, v in res.items() if k not in ("llms_txt", "llms_full_txt")}
+        if out_path is not None:
+            payload["output"] = str(out_path)
+        if full_path is not None:
+            payload["full_output"] = str(full_path)
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    elif out_path is not None:
+        extra = f", llms-full.txt -> {full_path}" if full_path is not None else ""
+        print(
+            f"Generated {out_path} ({res['file_count']} files, {res['section_count']} sections, "
+            f"~{res['estimated_full_tokens']} full tokens{extra})."
+        )
+    else:
+        print(res["llms_txt"], end="")
     return 0
