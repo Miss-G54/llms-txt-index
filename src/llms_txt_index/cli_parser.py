@@ -204,6 +204,53 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_gen.add_argument("--json", action="store_true", help="Print generation summary JSON")
 
+    p_val = sub.add_parser(
+        "validate",
+        help="Lint an llms.txt manifest against llmstxt.org spec, SSRF/scheme rules, and prompt-injection checks",
+    )
+    p_val.add_argument("target", help="Local llms.txt file path or '-' for stdin")
+    p_val.add_argument("--base-url", default="", help="Optional base URL for resolving relative links")
+    p_val.add_argument("--strict", action="store_true", help="Fail (exit 2) on warnings as well as errors")
+    p_val.add_argument("--allow-private", action="store_true", help="Allow localhost/private IP links")
+    p_val.add_argument("--no-hygiene", action="store_true", help="Skip LTI-INJ-* prompt-injection audit")
+    p_val.add_argument(
+        "--format",
+        choices=("text", "json", "sarif"),
+        default="text",
+        help="Output format: text, json, or sarif (SARIF 2.1.0)",
+    )
+    p_val.add_argument("--json", action="store_true", help="Alias for --format json")
+
+    p_pack = sub.add_parser(
+        "pack",
+        help="Pack top matching docs/sections into a token-budgeted, citation-anchored Markdown context bundle",
+    )
+    p_pack.add_argument("query", nargs="?", default="", help="Optional FTS5 search query (empty = top docs)")
+    p_pack.add_argument("--source", default="", help="Optional source slug filter")
+    p_pack.add_argument("--section", default="", help="Optional heading slug/title filter")
+    p_pack.add_argument("--max-tokens", type=int, default=4000, help="Target token budget (default: 4000)")
+    p_pack.add_argument("--max-chars", type=int, default=0, help="Optional hard character budget (0 = unlimited)")
+    p_pack.add_argument("--limit", type=int, default=20, help="Max candidate docs to inspect (default: 20)")
+    p_pack.add_argument("--match", choices=("auto", "and", "or", "hybrid"), default="auto")
+    p_pack.add_argument("--sanitize", action="store_true", help="Strip Unicode Tag/BiDi & redact HTML comment injections")
+    p_pack.add_argument("-o", "--output", type=Path, default=None, help="Write packed Markdown bundle to file")
+    p_pack.add_argument("--json", action="store_true", help="Print structured JSON output")
+
+    p_diff = sub.add_parser(
+        "diff",
+        help="Compare two llms.txt manifests for link drift and new prompt-injection / unsafe-URL regressions",
+    )
+    p_diff.add_argument("old_manifest", type=Path, help="Baseline llms.txt path")
+    p_diff.add_argument("new_manifest", type=Path, help="Updated llms.txt path")
+    p_diff.add_argument("--base-url", default="", help="Optional base URL for resolving relative links")
+    p_diff.add_argument("--allow-private", action="store_true", help="Allow private/localhost URLs")
+    p_diff.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit with code 2 if new security/prompt-injection regressions appear",
+    )
+    p_diff.add_argument("--json", action="store_true")
+
     p_list = sub.add_parser("list", help="List indexed sources or documents")
     p_list.add_argument("--source", default="", help="If set, list docs inside this source")
     p_list.add_argument("--limit", type=int, default=50)

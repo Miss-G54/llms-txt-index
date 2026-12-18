@@ -221,6 +221,31 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "pack_context",
+        "description": "Pack top matching docs/sections into a token-budgeted, citation-anchored Markdown context bundle (sanitized by default).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional search query (empty = top indexed docs).", "default": ""},
+                "source": {"type": "string", "description": "Optional source slug filter.", "default": ""},
+                "section": {"type": "string", "description": "Optional heading slug/title filter.", "default": ""},
+                "max_tokens": {"type": "integer", "description": "Token budget (100-64000, default 4000).", "default": 4000},
+                "max_chars": {"type": "integer", "description": "Optional char cap (0 = disabled).", "default": 0},
+                "limit": {"type": "integer", "description": "Max candidate docs (1-100, default 20).", "default": 20},
+                "match_mode": {
+                    "type": "string",
+                    "enum": ["auto", "and", "or", "hybrid"],
+                    "default": "auto",
+                },
+                "sanitize": {
+                    "type": "boolean",
+                    "description": "Strip Unicode Tag/BiDi smuggling & redact malicious HTML comments (default true).",
+                    "default": True,
+                },
+            },
+        },
+    },
+    {
         "name": "list_sources",
         "description": "List all indexed documentation sources with document counts and URLs.",
         "inputSchema": {"type": "object", "properties": {}},

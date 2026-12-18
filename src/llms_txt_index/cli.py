@@ -27,8 +27,11 @@ from llms_txt_index.cli_corpus_commands import (
     cmd_audit,
     cmd_backlinks,
     cmd_check_links,
+    cmd_diff,
     cmd_generate,
+    cmd_pack,
     cmd_search_snippets,
+    cmd_validate,
 )
 from llms_txt_index.cli_parser import build_parser
 from llms_txt_index.http_client import FetchSecurityError
@@ -57,6 +60,7 @@ _DISPATCH: dict[str, Callable[[Any, DocsIndex], int]] = {
     "backlinks": cmd_backlinks,
     "check-links": cmd_check_links,
     "audit": cmd_audit,
+    "pack": cmd_pack,
     "list": cmd_list,
     "remove": cmd_remove,
     "stats": cmd_stats,
@@ -69,6 +73,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "generate":
             return cmd_generate(args)
+        if args.command == "validate":
+            return cmd_validate(args)
+        if args.command == "diff":
+            return cmd_diff(args)
         if args.command == "serve":
             if not args.db.exists():
                 DocsIndex(args.db)

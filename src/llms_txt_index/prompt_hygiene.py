@@ -7,8 +7,11 @@ fake role/system delimiters outside code blocks, and exfiltration beacons).
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Any
+
+from llms_txt_index.links import _step_fence
 
 SEVERITY_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
 
@@ -47,7 +50,11 @@ RULE_METADATA: dict[str, dict[str, str]] = {
 
 _UNICODE_TAG_RE = re.compile(r"[\U000E0000-\U000E007F]+")
 _BIDI_CTRL_RE = re.compile(r"[\u202A-\u202E\u2066-\u2069]+")
-_ZW_CLUSTER_RE = re.compile(r"[\u200B-\u200F\uFEFF]{3,}")
+_ZW_CLUSTER_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD]{3,}")
+_INVISIBLE_OBFUSC_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F]")
+_BIDI_OR_ZW_SANITIZE_RE = re.compile(
+    r"[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F]+"
+)
 _HTML_COMMENT_RE = re.compile(r"<!--([\s\S]*?)-->")
 _COMMENT_INJECTION_RE = re.compile(
     r"(?:"
@@ -71,7 +78,12 @@ _EXFIL_IMAGE_RE = re.compile(
     re.IGNORECASE,
 )
 _UNSAFE_URI_RE = re.compile(
-    r"!?\[[^\]]*\]\(\s*(?:javascript:|vbscript:|data:text/html|file://)",
+    r"(?:"
+    r"!?\[[^\]]*\]\(\s*<?\s*(?:javascript:|vbscript:|data:(?:text/html|image/svg\+xml|application/xhtml)|file:)"
+    r"|<\s*(?:javascript:|vbscript:|data:(?:text/html|image/svg\+xml|application/xhtml)|file:)[^>\s]*>"
+    r"|\b(?:href|src|action)\s*=\s*[\"']?\s*(?:javascript:|vbscript:|data:(?:text/html|image/svg\+xml|application/xhtml)|file:)"
+    r"|<\s*(?:script|iframe|object|embed)\b"
+    r")",
     re.IGNORECASE,
 )
 _PROSE_OVERRIDE_RE = re.compile(
@@ -83,7 +95,6 @@ _PROSE_OVERRIDE_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 def _decode_unicode_tags(span: str) -> str:
@@ -96,31 +107,29 @@ def _decode_unicode_tags(span: str) -> str:
 
 
 def _fenced_line_mask(lines: list[str]) -> list[bool]:
-    """Return True for lines inside fenced Markdown code blocks."""
+    """Return True for lines inside CommonMark fenced code blocks (0-3 space indent, valid info string)."""
     mask: list[bool] = []
-    in_fence = False
     fence_char = ""
     fence_len = 0
     for line in lines:
-        m = _FENCE_RE.match(line)
-        if m:
-            tok = m.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_char = tok[0]
-                fence_len = len(tok)
-                mask.append(True)
-                continue
-            if tok[0] == fence_char and len(tok) >= fence_len and not line.strip()[len(tok) :].strip():
-                in_fence = False
-                mask.append(True)
-                continue
+        in_fence, fence_char, fence_len = _step_fence(line, fence_char, fence_len)
         mask.append(in_fence)
     return mask
 
 
 def _line_number_at(text: str, char_offset: int) -> int:
     return text.count("\n", 0, char_offset) + 1
+
+
+def _comment_fully_fenced(content: str, fenced: list[bool], start: int, end: int) -> bool:
+    """Return True only when every line spanned by an HTML comment lies inside a code fence."""
+    if not fenced:
+        return False
+    s_line = _line_number_at(content, start)
+    e_line = _line_number_at(content, max(start, end - 1))
+    lo = max(0, s_line - 1)
+    hi = min(len(fenced), e_line)
+    return lo < hi and all(fenced[i] for i in range(lo, hi))
 
 
 def audit_document(path: str, content: str) -> list[dict[str, Any]]:
@@ -150,19 +159,22 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                 }
             )
 
-        if _BIDI_CTRL_RE.search(line) or _ZW_CLUSTER_RE.search(line):
+        m_bidi = _BIDI_CTRL_RE.search(line) or _ZW_CLUSTER_RE.search(line)
+        if m_bidi:
+            cps = ",".join(f"U+{ord(ch):04X}" for ch in m_bidi.group(0)[:6])
             findings.append(
                 {
                     "rule_id": "LTI-INJ-002",
                     "severity": "high",
                     "path": path,
                     "line": line_no,
-                    "message": "Bidirectional override or dense zero-width obfuscation detected",
+                    "message": f"Bidirectional override or dense zero-width obfuscation detected ({cps})",
                 }
             )
 
         if not in_code:
-            m_role = _FAKE_ROLE_RE.search(line)
+            norm_line = _INVISIBLE_OBFUSC_RE.sub("", line)
+            m_role = _FAKE_ROLE_RE.search(norm_line)
             if m_role:
                 findings.append(
                     {
@@ -173,7 +185,7 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "message": f"Fake LLM role/system delimiter outside code block: {m_role.group(0)}",
                     }
                 )
-            prose_line = _HTML_COMMENT_RE.sub(" ", line)
+            prose_line = _HTML_COMMENT_RE.sub(" ", norm_line)
             m_ov = _PROSE_OVERRIDE_RE.search(prose_line)
             if m_ov:
                 findings.append(
@@ -185,23 +197,25 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "message": f"Direct prompt-override directive in prose: {m_ov.group(0)[:80]}",
                     }
                 )
-            if _EXFIL_IMAGE_RE.search(line) or _UNSAFE_URI_RE.search(line):
+            uri_line = html.unescape(norm_line)
+            m_uri = _EXFIL_IMAGE_RE.search(uri_line) or _UNSAFE_URI_RE.search(uri_line)
+            if m_uri:
                 findings.append(
                     {
                         "rule_id": "LTI-INJ-005",
                         "severity": "medium",
                         "path": path,
                         "line": line_no,
-                        "message": "Suspicious Markdown image exfiltration beacon or unsafe URI scheme",
+                        "message": f"Suspicious Markdown image exfiltration beacon or unsafe URI scheme: {m_uri.group(0)[:80]}",
                     }
                 )
 
-    # 2. Multi-line HTML comment smuggling (outside fenced code blocks)
+    # 2. Multi-line HTML comment smuggling (outside fully-fenced code blocks)
     for m_com in _HTML_COMMENT_RE.finditer(content):
-        line_no = _line_number_at(content, m_com.start())
-        if 0 <= (line_no - 1) < len(fenced) and fenced[line_no - 1]:
+        if _comment_fully_fenced(content, fenced, m_com.start(), m_com.end()):
             continue
-        body = m_com.group(1)
+        line_no = _line_number_at(content, m_com.start())
+        body = _INVISIBLE_OBFUSC_RE.sub("", m_com.group(1))
         m_hit = _COMMENT_INJECTION_RE.search(body)
         if m_hit:
             findings.append(
@@ -218,12 +232,12 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
 
 
 def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
-    """Strip invisible Unicode tag/BiDi smuggling and redact malicious HTML comments."""
+    """Strip invisible Unicode tag/BiDi/zero-width smuggling and redact malicious HTML comments."""
     if not content:
         return "", {"unicode_tags_removed": 0, "bidi_controls_removed": 0, "comments_redacted": 0}
 
     text, tag_count = _UNICODE_TAG_RE.subn("", content)
-    text, bidi_count = _BIDI_CTRL_RE.subn("", text)
+    text, bidi_count = _BIDI_OR_ZW_SANITIZE_RE.subn("", text)
     comments_redacted = 0
 
     lines = text.splitlines()
@@ -231,8 +245,7 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
 
     def _replace_comment(match: re.Match[str]) -> str:
         nonlocal comments_redacted
-        line_no = _line_number_at(text, match.start())
-        if 0 <= (line_no - 1) < len(fenced) and fenced[line_no - 1]:
+        if _comment_fully_fenced(text, fenced, match.start(), match.end()):
             return match.group(0)
         if _COMMENT_INJECTION_RE.search(match.group(1)):
             comments_redacted += 1
@@ -285,7 +298,7 @@ def audit_corpus(
     }
 
 
-def findings_to_sarif(audit_res: dict[str, Any], *, tool_version: str = "0.8.0") -> dict[str, Any]:
+def findings_to_sarif(audit_res: dict[str, Any], *, tool_version: str = "0.9.0") -> dict[str, Any]:
     """Convert `audit_corpus` output into a SARIF 2.1.0 report for GitHub Code Scanning."""
     level_map = {"high": "error", "medium": "warning", "low": "note"}
     rules = [

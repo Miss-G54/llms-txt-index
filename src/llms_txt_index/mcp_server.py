@@ -20,6 +20,7 @@ from llms_txt_index.mcp_protocol import (
     write_rpc_message,
 )
 from llms_txt_index.mcp_specs import ANNOTATE_TOOL_SPEC, TOOLS_SPEC
+from llms_txt_index.packer import pack_context
 from llms_txt_index.prompt_hygiene import audit_corpus, sanitize_markdown
 from llms_txt_index.storage import DocsIndex
 
@@ -202,6 +203,23 @@ class StdioMCPServer:
             )
             return tool_json(res)
 
+        if name == "pack_context":
+            match_mode = parse_str(args, "match_mode", "auto").strip().lower() or "auto"
+            if match_mode not in {"auto", "and", "or", "hybrid"}:
+                return tool_error(f"Invalid match_mode: {match_mode}")
+            res = pack_context(
+                self.index,
+                query=parse_str(args, "query"),
+                source=parse_str(args, "source"),
+                section=parse_str(args, "section"),
+                max_tokens=parse_int(args, "max_tokens", 4000, min_val=100, max_val=64_000),
+                max_chars=parse_int(args, "max_chars", 0, min_val=0, max_val=500_000),
+                sanitize=parse_bool(args, "sanitize", True),
+                limit=parse_int(args, "limit", 20, min_val=1, max_val=100),
+                match=match_mode,
+            )
+            return tool_json(res)
+
         if name == "list_sources":
             sources = self.index.list_sources()
             return tool_json({"count": len(sources), "sources": sources})
@@ -334,7 +352,11 @@ class StdioMCPServer:
             elif "_invalid_request" in msg:
                 resp = rpc_err(None, -32600, msg["_invalid_request"])
             else:
-                resp = self.handle_message(msg)
+                try:
+                    resp = self.handle_message(msg)
+                except Exception:  # noqa: BLE001 — JSON-RPC stdio server must never crash or leak tracebacks
+                    req_id = msg.get("id") if isinstance(msg, dict) else None
+                    resp = rpc_err(req_id, -32603, "Internal server error") if req_id is not None else None
             if resp is not None:
                 write_rpc_message(out, resp, framed=framed)
 

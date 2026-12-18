@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from llms_txt_index._version import __version__
 from llms_txt_index.generator import generate_llms_txt
+from llms_txt_index.manifest_diff import diff_manifests
+from llms_txt_index.packer import pack_context
 from llms_txt_index.prompt_hygiene import (
     SEVERITY_RANK,
     audit_corpus,
     findings_to_sarif,
 )
 from llms_txt_index.storage import DocsIndex
+from llms_txt_index.validator import validate_manifest, validation_to_sarif
 
 
 def cmd_search_snippets(args: Any, index: DocsIndex) -> int:
@@ -140,4 +144,93 @@ def cmd_generate(args: Any) -> int:
         )
     else:
         print(res["llms_txt"], end="")
+    return 0
+
+
+def cmd_validate(args: Any) -> int:
+    target = str(args.target)
+    if target == "-":
+        text = sys.stdin.read()
+        label = "<stdin>"
+    else:
+        p = Path(target)
+        text = p.read_text(encoding="utf-8")
+        label = str(p)
+    rep = validate_manifest(
+        text,
+        path=label,
+        base_url=args.base_url,
+        strict=bool(args.strict),
+        allow_private=bool(args.allow_private),
+        include_hygiene=not bool(args.no_hygiene),
+    )
+    fmt = "json" if getattr(args, "json", False) else getattr(args, "format", "text")
+    if fmt == "sarif":
+        print(json.dumps(validation_to_sarif(rep, tool_version=__version__), indent=2, ensure_ascii=False))
+    elif fmt == "json":
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+    else:
+        s = rep["summary"]
+        status = "VALID" if rep["valid"] else "INVALID"
+        print(
+            f"[{status}] {label} — {s['links']} links ({s['optional_links']} optional), "
+            f"{s['sections']} sections, {s['error_count']} error(s), {s['warning_count']} warning(s)."
+        )
+        for f in rep["findings"]:
+            print(f"  - [{f['severity'].upper()}] {f['rule_id']} {f['path']}:{f['line']} {f['message']}")
+    return 0 if rep["valid"] else 2
+
+
+def cmd_pack(args: Any, index: DocsIndex) -> int:
+    res = pack_context(
+        index,
+        query=args.query,
+        source=args.source,
+        section=args.section,
+        max_tokens=args.max_tokens,
+        max_chars=args.max_chars,
+        sanitize=bool(args.sanitize),
+        limit=args.limit,
+        match=args.match,
+    )
+    out_path = getattr(args, "output", None)
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(res["context_markdown"], encoding="utf-8")
+    if getattr(args, "json", False):
+        payload = dict(res)
+        if out_path is not None:
+            payload["output"] = str(out_path)
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    elif out_path is not None:
+        print(
+            f"Packed {res['docs_included']} doc(s) (~{res['total_tokens']}/{res['max_tokens']} tokens) -> {out_path}"
+        )
+    else:
+        print(res["context_markdown"])
+    return 0
+
+
+def cmd_diff(args: Any) -> int:
+    old_p: Path = args.old_manifest
+    new_p: Path = args.new_manifest
+    res = diff_manifests(
+        old_p.read_text(encoding="utf-8"),
+        new_p.read_text(encoding="utf-8"),
+        old_label=str(old_p),
+        new_label=str(new_p),
+        base_url=args.base_url,
+        allow_private=bool(args.allow_private),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"Diff {old_p} -> {new_p}: +{res['added_count']} added, -{res['removed_count']} removed, "
+            f"~{res['changed_count']} changed, {len(res['new_regressions'])} new security regression(s)."
+        )
+        for r in res["new_regressions"]:
+            print(f"  - [REGRESSION] {r['rule_id']} {r['path']}:{r['line']} {r['message']}")
+    if getattr(args, "fail_on_regression", False) and res["has_regressions"]:
+        return 2
     return 0
