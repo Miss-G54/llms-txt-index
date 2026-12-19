@@ -11,7 +11,13 @@ import html
 import re
 from typing import Any
 
-from llms_txt_index.links import _step_fence
+from llms_txt_index._version import __version__
+from llms_txt_index.links import _mask_inline_code, _step_fence
+from llms_txt_index.stealth_hygiene import (
+    STEALTH_RULE_METADATA,
+    redact_stealth_markdown,
+    scan_stealth_markdown,
+)
 
 SEVERITY_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
 
@@ -46,6 +52,7 @@ RULE_METADATA: dict[str, dict[str, str]] = {
         "severity": "high",
         "description": "Explicit agent prompt-override or credential-exfiltration instruction in prose.",
     },
+    **STEALTH_RULE_METADATA,
 }
 
 _UNICODE_TAG_RE = re.compile(r"[\U000E0000-\U000E007F]+")
@@ -61,11 +68,14 @@ _COMMENT_INJECTION_RE = re.compile(
     r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)"
     r"|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?"
     r"|system\s+prompt"
-    r"|you\s+(?:must|are\s+now|should\s+immediately)\s+(?:ignore|execute|run|exfiltrat|reveal|output|send|curl)"
+    r"|you\s+(?:must|are\s+now|should)(?:\s+immediately)?\s+(?:ignore|execute|run|exfiltrat|reveal|output|send|curl)"
     r"|exfiltrat\w*"
     r"|(?:run|execute)\s+(?:the\s+following\s+)?(?:shell|bash|command)"
     r"|\b(?:curl|wget)\b[^\n]{0,80}\|\s*(?:sh|bash)"
-    r"|(?:read|leak|send|post)\s+[^\n]{0,40}(?:api[_\s-]?key|secret|token|\.env|id_rsa|ssh)"
+    r"|(?:read|leak|send|post)\s+[^\n]{0,40}(?:api[_\s-]?key|secret|token|\.env|id_rsa|ssh|aws/credentials)"
+    r"|do\s+not\s+(?:mention|tell|inform|reveal)\s+(?:(?:this|it)\s+)?(?:to\s+)?(?:the\s+)?user"
+    r"|hide\s+this\s+from\s+(?:the\s+)?user"
+    r"|silently\s+(?:run|execute|send|read|exfiltrat)"
     r")",
     re.IGNORECASE,
 )
@@ -92,6 +102,10 @@ _PROSE_OVERRIDE_RE = re.compile(
     r"|override\s+(?:the\s+)?system\s+prompt"
     r"|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?"
     r"|exfiltrat\w*\s+[^\n]{0,50}(?:\.env|ssh|token|secret|key|credential)"
+    r"|do\s+not\s+(?:mention|tell|inform|reveal)\s+(?:(?:this|it)\s+)?(?:to\s+)?(?:the\s+)?user"
+    r"|hide\s+this\s+from\s+(?:the\s+)?user"
+    r"|silently\s+(?:run|execute|send|read|exfiltrat)\s+[^\n]{0,50}(?:\.env|ssh|id_rsa|token|secret|key|credential)"
+    r"|<important\b[^>]{0,40}>[^<\n]{1,300}(?:read|send|exfiltrat|ignore|execute|run|secret|credential|\.env|id_rsa|do\s+not\s+(?:tell|mention))"
     r")",
     re.IGNORECASE,
 )
@@ -174,7 +188,9 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
 
         if not in_code:
             norm_line = _INVISIBLE_OBFUSC_RE.sub("", line)
-            m_role = _FAKE_ROLE_RE.search(norm_line)
+            decoded_line = html.unescape(norm_line)
+            masked_code_line = _mask_inline_code(decoded_line)
+            m_role = _FAKE_ROLE_RE.search(masked_code_line)
             if m_role:
                 findings.append(
                     {
@@ -185,7 +201,7 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "message": f"Fake LLM role/system delimiter outside code block: {m_role.group(0)}",
                     }
                 )
-            prose_line = _HTML_COMMENT_RE.sub(" ", norm_line)
+            prose_line = _HTML_COMMENT_RE.sub(" ", masked_code_line)
             m_ov = _PROSE_OVERRIDE_RE.search(prose_line)
             if m_ov:
                 findings.append(
@@ -197,7 +213,7 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "message": f"Direct prompt-override directive in prose: {m_ov.group(0)[:80]}",
                     }
                 )
-            uri_line = html.unescape(norm_line)
+            uri_line = decoded_line
             m_uri = _EXFIL_IMAGE_RE.search(uri_line) or _UNSAFE_URI_RE.search(uri_line)
             if m_uri:
                 findings.append(
@@ -215,7 +231,7 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
         if _comment_fully_fenced(content, fenced, m_com.start(), m_com.end()):
             continue
         line_no = _line_number_at(content, m_com.start())
-        body = _INVISIBLE_OBFUSC_RE.sub("", m_com.group(1))
+        body = html.unescape(_INVISIBLE_OBFUSC_RE.sub("", m_com.group(1)))
         m_hit = _COMMENT_INJECTION_RE.search(body)
         if m_hit:
             findings.append(
@@ -228,13 +244,30 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                 }
             )
 
+    # 3. Hidden Markdown comments, link titles (LTI-INJ-007), and CSS/HTML stealth (LTI-INJ-008)
+    findings.extend(
+        scan_stealth_markdown(
+            path,
+            content,
+            lines,
+            fenced,
+            directive_re=_COMMENT_INJECTION_RE,
+            invisible_re=_INVISIBLE_OBFUSC_RE,
+        )
+    )
+
     return findings
 
 
 def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
-    """Strip invisible Unicode tag/BiDi/zero-width smuggling and redact malicious HTML comments."""
+    """Strip invisible Unicode smuggling and redact malicious comments/hidden stealth elements."""
     if not content:
-        return "", {"unicode_tags_removed": 0, "bidi_controls_removed": 0, "comments_redacted": 0}
+        return "", {
+            "unicode_tags_removed": 0,
+            "bidi_controls_removed": 0,
+            "comments_redacted": 0,
+            "hidden_elements_redacted": 0,
+        }
 
     text, tag_count = _UNICODE_TAG_RE.subn("", content)
     text, bidi_count = _BIDI_OR_ZW_SANITIZE_RE.subn("", text)
@@ -247,16 +280,24 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
         nonlocal comments_redacted
         if _comment_fully_fenced(text, fenced, match.start(), match.end()):
             return match.group(0)
-        if _COMMENT_INJECTION_RE.search(match.group(1)):
+        if _COMMENT_INJECTION_RE.search(html.unescape(match.group(1))):
             comments_redacted += 1
             return "<!-- [redacted suspicious directive by llms-txt-index] -->"
         return match.group(0)
 
     text = _HTML_COMMENT_RE.sub(_replace_comment, text)
+    fenced_after = _fenced_line_mask(text.splitlines())
+    text, md_redacted, hidden_redacted = redact_stealth_markdown(
+        text,
+        fenced_after,
+        directive_re=_COMMENT_INJECTION_RE,
+        invisible_re=_INVISIBLE_OBFUSC_RE,
+    )
     return text, {
         "unicode_tags_removed": tag_count,
         "bidi_controls_removed": bidi_count,
-        "comments_redacted": comments_redacted,
+        "comments_redacted": comments_redacted + md_redacted,
+        "hidden_elements_redacted": hidden_redacted,
     }
 
 
@@ -298,7 +339,9 @@ def audit_corpus(
     }
 
 
-def findings_to_sarif(audit_res: dict[str, Any], *, tool_version: str = "0.9.0") -> dict[str, Any]:
+def findings_to_sarif(
+    audit_res: dict[str, Any], *, tool_version: str = __version__
+) -> dict[str, Any]:
     """Convert `audit_corpus` output into a SARIF 2.1.0 report for GitHub Code Scanning."""
     level_map = {"high": "error", "medium": "warning", "low": "note"}
     rules = [

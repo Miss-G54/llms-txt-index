@@ -178,6 +178,11 @@ def cmd_validate(args: Any) -> int:
         )
         for f in rep["findings"]:
             print(f"  - [{f['severity'].upper()}] {f['rule_id']} {f['path']}:{f['line']} {f['message']}")
+        axioms = rep.get("unchecked_assumptions") or []
+        if axioms:
+            print(f"Unchecked assumptions ({len(axioms)}):")
+            for ax in axioms:
+                print(f"  - [{ax['axiom_id']}] {ax['summary']}")
     return 0 if rep["valid"] else 2
 
 

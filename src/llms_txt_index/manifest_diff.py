@@ -24,6 +24,8 @@ _SECURITY_RULE_IDS = frozenset(
         "LTI-INJ-004",
         "LTI-INJ-005",
         "LTI-INJ-006",
+        "LTI-INJ-007",
+        "LTI-INJ-008",
     }
 )
 
@@ -99,13 +101,13 @@ def _extract_manifest_snapshot(text: str, *, base_url: str = "") -> dict[str, An
     }
 
 
-def _collect_security_findings(
+def _collect_security_report(
     text: str,
     *,
     label: str,
     base_url: str = "",
     allow_private: bool = False,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     report = validate_manifest(
         text,
         path=label,
@@ -114,7 +116,8 @@ def _collect_security_findings(
         allow_private=allow_private,
         include_hygiene=True,
     )
-    return [f for f in report["findings"] if f.get("rule_id") in _SECURITY_RULE_IDS]
+    sec = [f for f in report["findings"] if f.get("rule_id") in _SECURITY_RULE_IDS]
+    return sec, list(report.get("unchecked_assumptions") or [])
 
 
 def _finding_sig(item: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -166,8 +169,12 @@ def diff_manifests(
         if diffs:
             changed.append({"url": u, "old_line": o["line"], "new_line": n["line"], "changes": diffs})
 
-    old_sec = _collect_security_findings(old_text, label=old_label, base_url=base_url, allow_private=allow_private)
-    new_sec = _collect_security_findings(new_text, label=new_label, base_url=base_url, allow_private=allow_private)
+    old_sec, _ = _collect_security_report(
+        old_text, label=old_label, base_url=base_url, allow_private=allow_private
+    )
+    new_sec, new_axioms = _collect_security_report(
+        new_text, label=new_label, base_url=base_url, allow_private=allow_private
+    )
 
     old_counts = Counter(_finding_sig(f) for f in old_sec)
     seen_new: Counter[tuple[str, str, str, str]] = Counter()
@@ -204,4 +211,6 @@ def diff_manifests(
         "new_security_count": len(new_sec),
         "has_regressions": bool(new_regressions),
         "new_regressions": new_regressions,
+        "axiom_count": len(new_axioms),
+        "unchecked_assumptions": new_axioms,
     }

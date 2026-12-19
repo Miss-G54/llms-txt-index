@@ -19,6 +19,7 @@ from llms_txt_index.links import (
 )
 from llms_txt_index.prompt_hygiene import RULE_METADATA, audit_document
 from llms_txt_index.ssrf_guard import FetchSecurityError, _has_control_chars, validate_url
+from llms_txt_index.verdict_axioms import derive_manifest_axioms
 
 VALIDATOR_RULE_METADATA: dict[str, dict[str, str]] = {
     "LTI-VAL-001": {
@@ -223,6 +224,7 @@ def validate_manifest(
     current_section_links = 0
     sections_count = 0
     links_count = 0
+    relative_links = 0
     optional_links = 0
     seen_urls: dict[str, int] = {}
 
@@ -286,6 +288,13 @@ def validate_manifest(
             if not seen_h2:
                 _add("LTI-VAL-003", "warning", line_no, "Documentation link appears before any `## Section` heading.")
             links_count += 1
+            cleaned_href = _decode_markdown_url(href)
+            if cleaned_href and not cleaned_href.startswith("//"):
+                try:
+                    if not urlparse(cleaned_href).scheme:
+                        relative_links += 1
+                except ValueError:
+                    pass
             if current_section is not None:
                 current_section_links += 1
                 if current_section.lower() == "optional":
@@ -319,6 +328,15 @@ def validate_manifest(
     error_count = sum(1 for f in findings if f["severity"] == "error")
     warning_count = sum(1 for f in findings if f["severity"] == "warning")
     valid = (error_count == 0) and (not strict or warning_count == 0)
+    axioms = derive_manifest_axioms(
+        links_count=links_count,
+        relative_links=relative_links,
+        base_url=base_url,
+        allow_private=allow_private,
+        include_hygiene=include_hygiene,
+        strict=strict,
+        warning_count=warning_count,
+    )
     return {
         "path": path,
         "valid": valid,
@@ -333,6 +351,8 @@ def validate_manifest(
             "warning_count": warning_count,
         },
         "findings": findings,
+        "axiom_count": len(axioms),
+        "unchecked_assumptions": axioms,
     }
 
 

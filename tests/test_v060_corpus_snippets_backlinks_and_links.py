@@ -109,7 +109,7 @@ def test_backlinks_and_check_links(tmp_path: Path) -> None:
 
 
 def test_cli_and_ro_mcp_v060_tools(tmp_path: Path, capsys) -> None:
-    assert __version__ >= "0.6.0"
+    assert tuple(int(p) for p in __version__.split(".")[:3]) >= (0, 6, 0)
     db = tmp_path / "docs.db"
     _seed_corpus(db)
 

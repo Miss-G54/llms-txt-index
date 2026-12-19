@@ -84,7 +84,7 @@ def test_mcp_newline_delimited_full_lifecycle(tmp_path: Path) -> None:
     # Notification #2 produces no response -> 10 responses total.
     assert [r["id"] for r in responses] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     assert responses[0]["result"]["serverInfo"]["name"] == "llms-txt-index"
-    assert len(responses[2]["result"]["tools"]) == 15
+    assert len(responses[2]["result"]["tools"]) == 16
 
     search_payload = json.loads(responses[3]["result"]["content"][0]["text"])
     assert search_payload["count"] == 1

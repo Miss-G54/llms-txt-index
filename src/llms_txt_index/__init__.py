@@ -10,6 +10,7 @@ from llms_txt_index.corpus_views import (
 )
 from llms_txt_index.generator import generate_llms_txt
 from llms_txt_index.manifest import export_manifest, import_manifest
+from llms_txt_index.manifest_diff import diff_manifests
 from llms_txt_index.outline import (
     extract_outline,
     grep_markdown,
@@ -26,6 +27,8 @@ from llms_txt_index.prompt_hygiene import (
 )
 from llms_txt_index.query_utils import expand_identifier_tokens, sanitize_fts5_query
 from llms_txt_index.storage import DocsIndex
+from llms_txt_index.validator import validate_manifest, validation_to_sarif
+from llms_txt_index.verdict_axioms import derive_manifest_axioms
 
 __all__ = [
     "DocsIndex",
@@ -35,6 +38,8 @@ __all__ = [
     "audit_corpus",
     "audit_document",
     "check_broken_links",
+    "derive_manifest_axioms",
+    "diff_manifests",
     "expand_identifier_tokens",
     "export_manifest",
     "extract_outline",
@@ -51,4 +56,6 @@ __all__ = [
     "slice_section",
     "slugify_heading",
     "split_llms_full",
+    "validate_manifest",
+    "validation_to_sarif",
 ]

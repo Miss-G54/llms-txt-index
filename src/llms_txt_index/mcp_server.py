@@ -23,8 +23,10 @@ from llms_txt_index.mcp_specs import ANNOTATE_TOOL_SPEC, TOOLS_SPEC
 from llms_txt_index.packer import pack_context
 from llms_txt_index.prompt_hygiene import audit_corpus, sanitize_markdown
 from llms_txt_index.storage import DocsIndex
+from llms_txt_index.validator import validate_manifest
 
 _RESOURCE_PREFIX = "llms-doc:///"
+_MAX_VALIDATE_BYTES = 1_048_576
 _read_rpc_message = read_rpc_message
 
 
@@ -235,6 +237,24 @@ class StdioMCPServer:
         if name == "list_annotations":
             items = self.index.list_annotations(source=parse_str(args, "source"))
             return tool_json({"count": len(items), "annotations": items})
+
+        if name == "validate_manifest":
+            raw_content = args.get("content")
+            if not isinstance(raw_content, str):
+                return tool_error("Missing or invalid required argument: content (string)")
+            if len(raw_content.encode("utf-8", errors="ignore")) > _MAX_VALIDATE_BYTES:
+                return tool_error(
+                    f"Manifest content exceeds max size limit ({_MAX_VALIDATE_BYTES} bytes)."
+                )
+            rep = validate_manifest(
+                raw_content,
+                path=parse_str(args, "path", "llms.txt") or "llms.txt",
+                base_url=parse_str(args, "base_url", ""),
+                strict=parse_bool(args, "strict", False),
+                allow_private=parse_bool(args, "allow_private", False),
+                include_hygiene=parse_bool(args, "include_hygiene", True),
+            )
+            return tool_json(rep)
 
         if name == "annotate_doc":
             if not self.allow_annotations:

@@ -272,6 +272,48 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "validate_manifest",
+        "description": (
+            "Validate an llms.txt manifest string against llmstxt.org spec, static SSRF rules, "
+            "prompt-injection hygiene (LTI-INJ-001..008), and explicit unchecked assumptions."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "Raw llms.txt manifest text to validate (max 1 MiB).",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Logical manifest label for findings (default 'llms.txt').",
+                    "default": "llms.txt",
+                },
+                "base_url": {
+                    "type": "string",
+                    "description": "Optional base URL to resolve relative links.",
+                    "default": "",
+                },
+                "strict": {
+                    "type": "boolean",
+                    "description": "Fail on warnings as well as errors (default false).",
+                    "default": False,
+                },
+                "allow_private": {
+                    "type": "boolean",
+                    "description": "Allow private/loopback URLs during validation (default false).",
+                    "default": False,
+                },
+                "include_hygiene": {
+                    "type": "boolean",
+                    "description": "Run indirect prompt-injection checks (default true).",
+                    "default": True,
+                },
+            },
+            "required": ["content"],
+        },
+    },
 ]
 
 ANNOTATE_TOOL_SPEC: dict[str, Any] = {
