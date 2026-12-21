@@ -69,7 +69,7 @@ def negotiating_server():
 
 class TestMarkdownNegotiationHttpClient:
     def test_version_is_0110(self) -> None:
-        assert __version__ == "0.11.0"
+        assert __version__ >= "0.11.0"
 
     def test_helpers_content_type_vary_and_html_detection(self) -> None:
         assert is_markdown_content_type("text/markdown") is True

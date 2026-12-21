@@ -111,10 +111,12 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
 
     def connect(self) -> None:
         self.sock = _dial_pinned_public(
-            self.host, self.port, self.timeout, self.source_address
+            self.host, self.port, self.timeout, getattr(self, "source_address", None)
         )
-        if self._tunnel_host:
-            self._tunnel()
+        if getattr(self, "_tunnel_host", None):
+            tunnel_fn = getattr(self, "_tunnel", None)
+            if callable(tunnel_fn):
+                tunnel_fn()
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -122,14 +124,20 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         raw_sock = _dial_pinned_public(
-            self.host, self.port, self.timeout, self.source_address
+            self.host, self.port, self.timeout, getattr(self, "source_address", None)
         )
-        server_hostname = self._tunnel_host if self._tunnel_host else self.host
-        if self._tunnel_host:
+        tunnel_host = getattr(self, "_tunnel_host", None)
+        server_hostname = tunnel_host if tunnel_host else self.host
+        if tunnel_host:
             self.sock = raw_sock
-            self._tunnel()
+            tunnel_fn = getattr(self, "_tunnel", None)
+            if callable(tunnel_fn):
+                tunnel_fn()
             raw_sock = self.sock
-        self.sock = self._context.wrap_socket(raw_sock, server_hostname=server_hostname)
+        ssl_ctx = getattr(self, "_context", None)
+        if ssl_ctx is None:
+            raise OSError("Missing SSL context on HTTPSConnection")
+        self.sock = ssl_ctx.wrap_socket(raw_sock, server_hostname=server_hostname)
 
 
 class _PinnedHTTPHandler(urllib.request.HTTPHandler):
@@ -142,7 +150,7 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         super().__init__(context=ssl.create_default_context())
 
     def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+        return self.do_open(_PinnedHTTPSConnection, req, context=getattr(self, "_context", None))
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):

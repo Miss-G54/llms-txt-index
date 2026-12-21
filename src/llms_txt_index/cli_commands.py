@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from llms_txt_index.http_client import parse_proxies
 from llms_txt_index.manifest import export_manifest, import_manifest
@@ -235,7 +236,13 @@ def cmd_read(args: argparse.Namespace, index: DocsIndex) -> int:
         return 1
     if getattr(args, "sanitize", False) and isinstance(doc.get("content"), str):
         clean_md, stats = sanitize_markdown(doc["content"])
-        doc = {**doc, "content": clean_md, "sanitized": True, "sanitized_stats": stats}
+        sanitized_doc: dict[str, Any] = {
+            **doc,
+            "content": clean_md,
+            "sanitized": True,
+            "sanitized_stats": stats,
+        }
+        doc = sanitized_doc
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, indent=2))
     else:

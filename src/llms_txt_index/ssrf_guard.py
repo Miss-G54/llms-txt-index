@@ -124,7 +124,7 @@ def resolve_public_ips(host: str, port: int) -> list[str]:
     ips: list[str] = []
     seen: set[str] = set()
     for info in infos:
-        ip = info[4][0]
+        ip = str(info[4][0])
         if _is_forbidden_ip(ip):
             raise FetchSecurityError(f"Hostname {host} resolved to non-public IP {ip}")
         if ip not in seen:
