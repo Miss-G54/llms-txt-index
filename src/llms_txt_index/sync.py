@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse, urlsplit
 
-from llms_txt_index.http_client import FetchSecurityError, fetch_url
+from llms_txt_index.http_client import (
+    FetchSecurityError,
+    fetch_url,
+    is_markdown_content_type,
+    looks_like_html,
+)
 from llms_txt_index.parser import (
     ParsedDoc,
     _disambiguate_path,
@@ -270,6 +275,8 @@ def sync_remote(
     errors: list[str] = []
     toc_errors: list[str] = []
     toc_security_errors: list[str] = []
+    markdown_negotiated = 0
+    html_pages = 0
 
     if full_url:
         try:
@@ -285,13 +292,18 @@ def sync_remote(
             )
             if res.not_modified:
                 return _not_modified_result(safe_source, "llms-full", t0)
-            site_title, site_summary, _ = parse_llms_txt(res.text, base_url=res.url)
-            docs, _ = split_llms_full(safe_source, res.text, base_url=res.url)
-            if docs:
-                mode = "llms-full"
-                resolved_url = res.url
-                etag = res.etag
-                last_modified = res.last_modified
+            if looks_like_html(res.text, res.content_type):
+                errors.append(f"llms-full: returned HTML instead of Markdown ({res.url})")
+            else:
+                site_title, site_summary, _ = parse_llms_txt(res.text, base_url=res.url)
+                docs, _ = split_llms_full(safe_source, res.text, base_url=res.url)
+                if docs:
+                    mode = "llms-full"
+                    resolved_url = res.url
+                    etag = res.etag
+                    last_modified = res.last_modified
+                    if is_markdown_content_type(res.content_type):
+                        markdown_negotiated = len(docs)
         except FetchSecurityError:
             raise
         except (OSError, ValueError, urllib.error.URLError) as exc:
@@ -310,53 +322,65 @@ def sync_remote(
         )
         if res.not_modified:
             return _not_modified_result(safe_source, "llms-txt", t0)
-        site_title, site_summary, entries = parse_llms_txt(res.text, base_url=res.url)
-        selected = [e for e in entries if include_optional or not e.optional][: max(1, max_pages)]
-        resolved_url = res.url
-        etag = res.etag
-        last_modified = res.last_modified
-        mode = "llms-txt"
+        if looks_like_html(res.text, res.content_type):
+            errors.append(f"llms-txt: returned HTML instead of Markdown ({res.url})")
+        else:
+            site_title, site_summary, entries = parse_llms_txt(res.text, base_url=res.url)
+            selected = [e for e in entries if include_optional or not e.optional][: max(1, max_pages)]
+            resolved_url = res.url
+            etag = res.etag
+            last_modified = res.last_modified
+            mode = "llms-txt"
 
-        def _fetch_entry(item: tuple[int, Any]) -> tuple[ParsedDoc | None, str | None, bool]:
-            idx_i, entry = item
-            try:
-                page = fetch_url(
-                    entry.url,
-                    proxies=proxies,
-                    start_idx=idx_i,
-                    timeout=25,
-                    max_tries=2,
-                    allow_private=allow_private,
-                )
-                body = page.text.strip()
-                if not body:
-                    return None, None, False
-                doc = ParsedDoc(
-                    path=url_to_rel_path(safe_source, entry.url, fallback_title=entry.title),
-                    source=safe_source,
-                    url=entry.url,
-                    title=entry.title,
-                    summary=extract_summary(body) or entry.description,
-                    content=body,
-                    section=entry.section,
-                )
-                return doc, None, False
-            except FetchSecurityError as exc:
-                return None, f"{entry.url}: {exc}", True
-            except (OSError, ValueError, urllib.error.URLError) as exc:
-                return None, f"{entry.url}: {exc}", False
+            def _fetch_entry(item: tuple[int, Any]) -> tuple[ParsedDoc | None, str | None, bool, str]:
+                idx_i, entry = item
+                try:
+                    page = fetch_url(
+                        entry.url,
+                        proxies=proxies,
+                        start_idx=idx_i,
+                        timeout=25,
+                        max_tries=2,
+                        allow_private=allow_private,
+                    )
+                    body = page.text.strip()
+                    if not body:
+                        return None, None, False, ""
+                    kind = (
+                        "md"
+                        if is_markdown_content_type(page.content_type)
+                        else ("html" if looks_like_html(body, page.content_type) else "text")
+                    )
+                    doc = ParsedDoc(
+                        path=url_to_rel_path(safe_source, entry.url, fallback_title=entry.title),
+                        source=safe_source,
+                        url=entry.url,
+                        title=entry.title,
+                        summary=extract_summary(body) or entry.description,
+                        content=body,
+                        section=entry.section,
+                    )
+                    return doc, None, False, kind
+                except FetchSecurityError as exc:
+                    return None, f"{entry.url}: {exc}", True, ""
+                except (OSError, ValueError, urllib.error.URLError) as exc:
+                    return None, f"{entry.url}: {exc}", False, ""
 
-        seen_paths: set[str] = set()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, 16))) as ex:
-            for parsed_doc, err_msg, is_sec in ex.map(_fetch_entry, enumerate(selected)):
-                if parsed_doc is not None:
-                    parsed_doc.path = _disambiguate_path(parsed_doc.path, seen_paths)
-                    docs.append(parsed_doc)
-                elif err_msg:
-                    errors.append(err_msg)
-                    toc_errors.append(err_msg)
-                    if is_sec:
-                        toc_security_errors.append(err_msg)
+            seen_paths: set[str] = set()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, 16))) as ex:
+                for parsed_doc, err_msg, is_sec, kind in ex.map(_fetch_entry, enumerate(selected)):
+                    if parsed_doc is not None:
+                        parsed_doc.path = _disambiguate_path(parsed_doc.path, seen_paths)
+                        docs.append(parsed_doc)
+                        if kind == "md":
+                            markdown_negotiated += 1
+                        elif kind == "html":
+                            html_pages += 1
+                    elif err_msg:
+                        errors.append(err_msg)
+                        toc_errors.append(err_msg)
+                        if is_sec:
+                            toc_security_errors.append(err_msg)
 
     if not docs:
         if toc_security_errors and len(toc_security_errors) == len(toc_errors):
@@ -383,6 +407,8 @@ def sync_remote(
         "resolved_url": resolved_url,
         "not_modified": False,
         "docs": len(docs),
+        "markdown_negotiated": markdown_negotiated,
+        "html_pages": html_pages,
         "exported": exported,
         "upsert": upsert,
         "errors": len(errors),

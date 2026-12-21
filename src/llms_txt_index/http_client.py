@@ -1,8 +1,9 @@
-"""http_client.py — SSRF-guarded, DNS-rebinding-pinned stdlib HTTP fetcher with ETag & retries."""
+"""http_client.py — SSRF-guarded, DNS-rebinding-pinned stdlib HTTP fetcher with ETag, retries & Accept: text/markdown."""
 
 from __future__ import annotations
 
 import http.client
+import re
 import socket
 import ssl
 import time
@@ -22,8 +23,17 @@ from llms_txt_index.ssrf_guard import (
 )
 
 USER_AGENT = f"llms-txt-index/{__version__} (+https://github.com/Miss-G54/llms-txt-index)"
+DEFAULT_MARKDOWN_ACCEPT = "text/markdown, text/plain;q=0.9, */*;q=0.1"
+DEFAULT_HTML_ACCEPT = "text/html, application/xhtml+xml;q=0.9, */*;q=0.1"
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024  # 64 MiB cap per response
 MAX_REDIRECTS = 5
+
+_MARKDOWN_MIME_TYPES = frozenset({"text/markdown", "text/x-markdown", "application/markdown"})
+_HTML_MIME_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_HTML_SNIFF_RE = re.compile(
+    r"^\s*(?:<!--[\s\S]{0,400}?-->\s*)*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)",
+    re.IGNORECASE,
+)
 
 
 class ResponseTooLargeError(ValueError):
@@ -38,6 +48,45 @@ class FetchResult:
     etag: str = ""
     last_modified: str = ""
     not_modified: bool = False
+    content_type: str = ""
+    raw_content_type: str = ""
+    vary: str = ""
+    x_markdown_tokens: int | None = None
+    content_signal: str = ""
+
+
+def _primary_media_type(raw_ct: str) -> str:
+    return raw_ct.split(";", 1)[0].strip().lower() if raw_ct else ""
+
+
+def _parse_optional_nonneg_int(raw_val: str | None) -> int | None:
+    if not raw_val:
+        return None
+    s = raw_val.strip()
+    return int(s) if s.isdigit() else None
+
+
+def is_markdown_content_type(content_type: str) -> bool:
+    """Return True if a Content-Type value indicates a Markdown media type."""
+    return _primary_media_type(content_type) in _MARKDOWN_MIME_TYPES
+
+
+def has_vary_accept(vary_header: str) -> bool:
+    """Return True if a Vary header includes `Accept` or `*` for safe CDN cache separation."""
+    if not vary_header:
+        return False
+    tokens = {tok.strip().lower() for tok in vary_header.split(",") if tok.strip()}
+    return "accept" in tokens or "*" in tokens
+
+
+def looks_like_html(text: str, content_type: str = "") -> bool:
+    """Detect HTML documents or SPA soft-404 shells masquerading as Markdown/llms.txt."""
+    media = _primary_media_type(content_type)
+    if media in _HTML_MIME_TYPES:
+        return True
+    if media in _MARKDOWN_MIME_TYPES:
+        return False
+    return bool(_HTML_SNIFF_RE.match(text[:1024]))
 
 
 def _dial_pinned_public(
@@ -124,13 +173,14 @@ def fetch_url(
     max_bytes: int = DEFAULT_MAX_BYTES,
     etag: str = "",
     last_modified: str = "",
+    accept: str = DEFAULT_MARKDOWN_ACCEPT,
     allow_private: bool = False,
 ) -> FetchResult:
-    """Fetch UTF-8 text via stdlib urllib with SSRF/TOCTOU guard, ETag GET, and backoff."""
+    """Fetch UTF-8 text via stdlib urllib with SSRF/TOCTOU guard, Accept: text/markdown & ETag."""
     proxy_list = proxies or []
     via_proxy = bool(proxy_list)
-    if _has_control_chars(etag) or _has_control_chars(last_modified):
-        raise FetchSecurityError("Header control characters are not allowed in conditional headers")
+    if _has_control_chars(etag) or _has_control_chars(last_modified) or _has_control_chars(accept):
+        raise FetchSecurityError("Header control characters are not allowed in request headers")
     validate_url(url, allow_private=allow_private, via_proxy=via_proxy)
 
     last_err: Exception | None = None
@@ -148,6 +198,8 @@ def fetch_url(
                 handlers.extend([_PinnedHTTPHandler(), _PinnedHTTPSHandler()])
         opener = urllib.request.build_opener(*handlers)
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+        if accept:
+            headers["Accept"] = accept
         if etag:
             headers["If-None-Match"] = etag
         if last_modified:
@@ -155,7 +207,8 @@ def fetch_url(
         req = urllib.request.Request(url, headers=headers)
         try:
             with opener.open(req, timeout=timeout) as resp:
-                cl_hdr = resp.headers.get("Content-Length") if resp.headers else None
+                hdrs = resp.headers
+                cl_hdr = hdrs.get("Content-Length") if hdrs else None
                 if cl_hdr and cl_hdr.strip().isdigit() and int(cl_hdr.strip()) > max_bytes:
                     raise ResponseTooLargeError(
                         f"Content-Length ({cl_hdr.strip()}) exceeded max_bytes limit ({max_bytes} bytes)"
@@ -165,12 +218,21 @@ def fetch_url(
                     raise ResponseTooLargeError(
                         f"Response exceeded max_bytes limit ({max_bytes} bytes)"
                     )
+                raw_ct = (hdrs.get("Content-Type") or "").strip() if hdrs else ""
+                vary = (hdrs.get("Vary") or "").strip() if hdrs else ""
+                md_tok = _parse_optional_nonneg_int(hdrs.get("x-markdown-tokens") if hdrs else None)
+                sig = (hdrs.get("Content-Signal") or "").strip() if hdrs else ""
                 return FetchResult(
                     url=resp.geturl(),
                     status=int(getattr(resp, "status", 200)),
                     text=data.decode("utf-8", errors="replace"),
-                    etag=(resp.headers.get("ETag") or "").strip(),
-                    last_modified=(resp.headers.get("Last-Modified") or "").strip(),
+                    etag=(hdrs.get("ETag") or "").strip() if hdrs else "",
+                    last_modified=(hdrs.get("Last-Modified") or "").strip() if hdrs else "",
+                    content_type=_primary_media_type(raw_ct),
+                    raw_content_type=raw_ct,
+                    vary=vary,
+                    x_markdown_tokens=md_tok,
+                    content_signal=sig,
                 )
         except urllib.error.HTTPError as exc:
             if exc.code == 304:
@@ -207,6 +269,8 @@ def fetch_url(
 
 
 __all__ = [
+    "DEFAULT_HTML_ACCEPT",
+    "DEFAULT_MARKDOWN_ACCEPT",
     "DEFAULT_MAX_BYTES",
     "MAX_REDIRECTS",
     "USER_AGENT",
@@ -217,6 +281,9 @@ __all__ = [
     "_has_control_chars",
     "_is_forbidden_ip",
     "fetch_url",
+    "has_vary_accept",
+    "is_markdown_content_type",
+    "looks_like_html",
     "parse_proxies",
     "resolve_public_ips",
     "validate_url",

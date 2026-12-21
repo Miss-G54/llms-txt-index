@@ -9,6 +9,12 @@ from llms_txt_index.corpus_views import (
     search_corpus_snippets,
 )
 from llms_txt_index.generator import generate_llms_txt
+from llms_txt_index.http_client import (
+    DEFAULT_MARKDOWN_ACCEPT,
+    has_vary_accept,
+    is_markdown_content_type,
+    looks_like_html,
+)
 from llms_txt_index.manifest import export_manifest, import_manifest
 from llms_txt_index.manifest_diff import diff_manifests
 from llms_txt_index.outline import (
@@ -26,11 +32,13 @@ from llms_txt_index.prompt_hygiene import (
     sanitize_markdown,
 )
 from llms_txt_index.query_utils import expand_identifier_tokens, sanitize_fts5_query
+from llms_txt_index.readiness import measure_markdown_savings, probe_site_readiness
 from llms_txt_index.storage import DocsIndex
 from llms_txt_index.validator import validate_manifest, validation_to_sarif
 from llms_txt_index.verdict_axioms import derive_manifest_axioms
 
 __all__ = [
+    "DEFAULT_MARKDOWN_ACCEPT",
     "DocsIndex",
     "ParsedDoc",
     "TocEntry",
@@ -47,8 +55,13 @@ __all__ = [
     "findings_to_sarif",
     "generate_llms_txt",
     "grep_markdown",
+    "has_vary_accept",
     "import_manifest",
+    "is_markdown_content_type",
+    "looks_like_html",
+    "measure_markdown_savings",
     "parse_llms_txt",
+    "probe_site_readiness",
     "sanitize_fts5_query",
     "sanitize_markdown",
     "search_corpus_snippets",

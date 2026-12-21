@@ -251,6 +251,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_diff.add_argument("--json", action="store_true")
 
+    p_probe = sub.add_parser(
+        "probe",
+        help="Probe a site for AI-crawler readiness (Accept: text/markdown, Vary: Accept, token savings & llms.txt)",
+    )
+    p_probe.add_argument("url", help="Target page or site URL to probe")
+    p_probe.add_argument("--proxy", default="", help="HTTP proxy URL (or comma-separated pool)")
+    p_probe.add_argument("--timeout", type=int, default=20, help="Per-request HTTP timeout in seconds")
+    p_probe.add_argument(
+        "--no-compare-html",
+        action="store_true",
+        help="Skip secondary Accept: text/html baseline fetch",
+    )
+    p_probe.add_argument("--strict", action="store_true", help="Validate discovered llms.txt in strict mode")
+    p_probe.add_argument("--allow-private", action="store_true", help="Allow localhost/private URLs")
+    p_probe.add_argument(
+        "--fail-below",
+        type=int,
+        default=0,
+        help="Exit with code 2 if AI-Readiness score (0-100) is below this threshold",
+    )
+    p_probe.add_argument("--json", action="store_true")
+
     p_list = sub.add_parser("list", help="List indexed sources or documents")
     p_list.add_argument("--source", default="", help="If set, list docs inside this source")
     p_list.add_argument("--limit", type=int, default=50)

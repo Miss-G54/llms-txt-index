@@ -9,6 +9,7 @@ from typing import Any
 
 from llms_txt_index._version import __version__
 from llms_txt_index.generator import generate_llms_txt
+from llms_txt_index.http_client import parse_proxies
 from llms_txt_index.manifest_diff import diff_manifests
 from llms_txt_index.packer import pack_context
 from llms_txt_index.prompt_hygiene import (
@@ -16,6 +17,7 @@ from llms_txt_index.prompt_hygiene import (
     audit_corpus,
     findings_to_sarif,
 )
+from llms_txt_index.readiness import probe_site_readiness
 from llms_txt_index.storage import DocsIndex
 from llms_txt_index.validator import validate_manifest, validation_to_sarif
 
@@ -237,5 +239,49 @@ def cmd_diff(args: Any) -> int:
         for r in res["new_regressions"]:
             print(f"  - [REGRESSION] {r['rule_id']} {r['path']}:{r['line']} {r['message']}")
     if getattr(args, "fail_on_regression", False) and res["has_regressions"]:
+        return 2
+    return 0
+
+
+def cmd_probe(args: Any) -> int:
+    proxies = parse_proxies(getattr(args, "proxy", ""))
+    rep = probe_site_readiness(
+        args.url,
+        proxies=proxies,
+        timeout=max(1, int(getattr(args, "timeout", 20) or 20)),
+        allow_private=bool(getattr(args, "allow_private", False)),
+        compare_html=not bool(getattr(args, "no_compare_html", False)),
+        strict_manifest=bool(getattr(args, "strict", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+    else:
+        neg = rep["negotiation"]
+        lt = rep["llms_txt"]
+        lf = rep["llms_full_txt"]
+        print(f"AI-Readiness Score: {rep['score']}/100 (Grade {rep['grade']}) — {rep['url']}")
+        md_state = f"YES ({neg['content_type']})" if neg["is_markdown"] else f"NO ({neg['content_type'] or neg['error'] or 'unavailable'})"
+        vary_state = "YES" if neg["vary_accept"] else "NO"
+        print(f"  Accept: text/markdown -> {md_state} | Vary: Accept -> {vary_state}")
+        if neg.get("savings"):
+            sv = neg["savings"]
+            print(
+                f"  Payload savings -> {sv['html_bytes']}B HTML -> {sv['markdown_bytes']}B MD "
+                f"(-{sv['byte_savings_pct']}% bytes, -{sv['token_savings_pct']}% est. tokens)"
+            )
+        lt_state = (
+            f"PRESENT ({'VALID' if lt['valid'] else 'INVALID'}, {lt['links']} links, {lt['hygiene_findings']} hygiene findings)"
+            if lt["present"]
+            else f"MISSING ({lt['error'] or 'not found'})"
+        )
+        lf_state = f"PRESENT ({lf['bytes']}B, ~{lf['estimated_tokens']} tokens)" if lf["present"] else "MISSING"
+        print(f"  /llms.txt -> {lt_state}")
+        print(f"  /llms-full.txt -> {lf_state}")
+        if rep["recommendations"]:
+            print("Recommendations:")
+            for r in rep["recommendations"]:
+                print(f"  - {r}")
+    fail_below = int(getattr(args, "fail_below", 0) or 0)
+    if fail_below > 0 and rep["score"] < fail_below:
         return 2
     return 0

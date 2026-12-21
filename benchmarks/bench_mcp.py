@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -86,6 +87,9 @@ def run_mcp_benchmark(n_docs: int = 300) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as td:
         db_path = Path(td) / "bench.db"
         queries = _seed_corpus(db_path, n_docs=n_docs)
+        src_dir = str(Path(__file__).resolve().parents[1] / "src")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_dir
         proc = subprocess.Popen(
             [sys.executable, "-m", "llms_txt_index", "--db", str(db_path), "serve"],
             stdin=subprocess.PIPE,
@@ -94,6 +98,7 @@ def run_mcp_benchmark(n_docs: int = 300) -> dict[str, Any]:
             text=True,
             encoding="utf-8",
             bufsize=1,
+            env=env,
         )
         try:
             _rpc(proc, 1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})

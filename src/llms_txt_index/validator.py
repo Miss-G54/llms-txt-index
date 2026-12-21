@@ -224,6 +224,7 @@ def validate_manifest(
     current_section_links = 0
     sections_count = 0
     links_count = 0
+    markdown_links = 0
     relative_links = 0
     optional_links = 0
     seen_urls: dict[str, int] = {}
@@ -291,8 +292,17 @@ def validate_manifest(
             cleaned_href = _decode_markdown_url(href)
             if cleaned_href and not cleaned_href.startswith("//"):
                 try:
-                    if not urlparse(cleaned_href).scheme:
+                    parsed_href = urlparse(cleaned_href)
+                    if not parsed_href.scheme:
                         relative_links += 1
+                    if parsed_href.path.lower().endswith((".md", ".mdx", ".txt")):
+                        markdown_links += 1
+                except ValueError:
+                    pass
+            elif cleaned_href:
+                try:
+                    if urlparse(f"https:{cleaned_href}").path.lower().endswith((".md", ".mdx", ".txt")):
+                        markdown_links += 1
                 except ValueError:
                     pass
             if current_section is not None:
@@ -346,6 +356,7 @@ def validate_manifest(
             "has_summary": has_summary,
             "sections": sections_count,
             "links": links_count,
+            "markdown_links": markdown_links,
             "optional_links": optional_links,
             "error_count": error_count,
             "warning_count": warning_count,
