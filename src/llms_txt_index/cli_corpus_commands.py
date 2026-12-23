@@ -18,6 +18,7 @@ from llms_txt_index.prompt_hygiene import (
     findings_to_sarif,
 )
 from llms_txt_index.readiness import probe_site_readiness
+from llms_txt_index.rule_catalog import format_rules_text, list_rules
 from llms_txt_index.storage import DocsIndex
 from llms_txt_index.validator import validate_manifest, validation_to_sarif
 
@@ -284,4 +285,18 @@ def cmd_probe(args: Any) -> int:
     fail_below = int(getattr(args, "fail_below", 0) or 0)
     if fail_below > 0 and rep["score"] < fail_below:
         return 2
+    return 0
+
+
+def cmd_rules(args: Any) -> int:
+    catalog = list_rules(
+        category=getattr(args, "category", "all"),
+        severity=getattr(args, "severity", ""),
+        include_axioms=not bool(getattr(args, "no_axioms", False)),
+    )
+    fmt = "json" if getattr(args, "json", False) else getattr(args, "format", "text")
+    if fmt == "json":
+        print(json.dumps(catalog, indent=2, ensure_ascii=False))
+    else:
+        print(format_rules_text(catalog))
     return 0

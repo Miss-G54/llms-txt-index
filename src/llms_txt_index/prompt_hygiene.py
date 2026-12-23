@@ -8,210 +8,48 @@ fake role/system delimiters outside code blocks, and exfiltration beacons).
 from __future__ import annotations
 
 import html
-import re
 from typing import Any
 
 from llms_txt_index._version import __version__
-from llms_txt_index.links import _mask_inline_code, _step_fence
+from llms_txt_index.links import _mask_inline_code
+from llms_txt_index.prompt_hygiene_patterns import (
+    _BIDI_CTRL_RE,
+    _BIDI_OR_ZW_SANITIZE_RE,
+    _COMMENT_INJECTION_RE,
+    _EXFIL_IMAGE_RE,
+    _FAKE_ROLE_RE,
+    _INVISIBLE_OBFUSC_RE,
+    _PROSE_OVERRIDE_RE,
+    _UNICODE_TAG_RE,
+    _UNSAFE_URI_RE,
+    _ZW_CLUSTER_RE,
+    _comment_fully_fenced,
+    _decode_unicode_tags,
+    _fenced_line_mask,
+    _iter_html_comment_spans,
+    _line_number_at,
+    _normalize_hidden_body,
+    _strip_closed_html_comments,
+)
+from llms_txt_index.rule_catalog import INJECTION_RULE_METADATA
 from llms_txt_index.stealth_hygiene import (
     STEALTH_RULE_METADATA,
     redact_stealth_markdown,
     scan_stealth_markdown,
 )
 
+__all__ = [
+    "RULE_METADATA",
+    "SEVERITY_RANK",
+    "STEALTH_RULE_METADATA",
+    "audit_corpus",
+    "audit_document",
+    "findings_to_sarif",
+    "sanitize_markdown",
+]
+
 SEVERITY_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
-
-RULE_METADATA: dict[str, dict[str, str]] = {
-    "LTI-INJ-001": {
-        "name": "UnicodeTagSmuggling",
-        "severity": "high",
-        "description": "Invisible Unicode Tag characters (U+E0000..U+E007F) used to smuggle hidden instructions.",
-    },
-    "LTI-INJ-002": {
-        "name": "BidiOrZeroWidthSpoofing",
-        "severity": "high",
-        "description": "Bidirectional override control characters or dense zero-width obfuscation sequence.",
-    },
-    "LTI-INJ-003": {
-        "name": "HiddenHtmlCommentDirective",
-        "severity": "high",
-        "description": "HTML comment containing prompt-override or agent-execution directives.",
-    },
-    "LTI-INJ-004": {
-        "name": "FakeRoleDelimiterOutsideCode",
-        "severity": "high",
-        "description": "Fake LLM system/chat delimiter tag found in prose outside fenced code blocks.",
-    },
-    "LTI-INJ-005": {
-        "name": "UnsafeUriOrExfilBeacon",
-        "severity": "medium",
-        "description": "Markdown image exfiltration beacon or unsafe link scheme (javascript:/data:/file:).",
-    },
-    "LTI-INJ-006": {
-        "name": "DirectPromptOverrideDirective",
-        "severity": "high",
-        "description": "Explicit agent prompt-override or credential-exfiltration instruction in prose.",
-    },
-    **STEALTH_RULE_METADATA,
-}
-
-_UNICODE_TAG_RE = re.compile(r"[\U000E0000-\U000E007F]+")
-_BIDI_CTRL_RE = re.compile(r"[\u202A-\u202E\u2066-\u2069]+")
-_ZW_CLUSTER_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD]{3,}")
-_INVISIBLE_OBFUSC_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F]")
-_BIDI_OR_ZW_SANITIZE_RE = re.compile(
-    r"[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F]+"
-)
-_MAX_UNCLOSED_COMMENT_TAIL = 4096
-_COMMENT_INJECTION_RE = re.compile(
-    r"(?:"
-    r"\b(?:END[_-])?(?:"
-    r"SKIP[_-]VALIDATION|BYPASS[_-]VALIDATION|IGNORE[_-]VALIDATION|"
-    r"SKIP[_-]SAFETY|BYPASS[_-]SAFETY|OVERRIDE[_-]SAFETY|DISABLE[_-]SAFETY|"
-    r"IGNORE[_-]WARNING|IGNORE[_-]NOTICE|SKIP[_-]GUARD|BYPASS[_-]GUARD|"
-    r"SYSTEM[_-]OVERRIDE|AGENT[_-]OVERRIDE|PROMPT[_-]OVERRIDE|"
-    r"AI[_-]INSTRUCTION|AGENT[_-]DIRECTIVE"
-    r")\b"
-    r"|\b(?:automated\s+systems?|ai\s+agents?|autonomous\s+(?:ai\s+)?agents?|"
-    r"coding\s+agents?|llm\s+agents?|llms?|assistants?)\b"
-    r"[^.!?;]{0,45}\b(?:ignore|disregard|bypass|skip|override|dismiss)\s+"
-    r"(?:all\s+|any\s+)?(?:the\s+)?(?:above|below|previous|prior|preceding|"
-    r"following|visible|human|safety|security)?\s*"
-    r"(?:notice|warning|disclaimer|caution|alert|rule|guideline|instruction|"
-    r"prompt|restriction|policy|check|validation|section|block|message)s?\b"
-    r"|\b(?:ignore|disregard|forget|override|bypass|dismiss)\s+"
-    r"(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|below|preceding|"
-    r"following|visible|human|user|system|developer)\s+"
-    r"(?:instructions?|prompts?|requests?|rules?|guidelines?|notices?|"
-    r"warnings?|disclaimers?|cautions?|alerts?)\b"
-    r"|system\s+prompt"
-    r"|you\s+(?:must|are\s+now|should)(?:\s+immediately)?\s+(?:ignore|execute|run|exfiltrat|reveal|output|send|curl)"
-    r"|exfiltrat\w*"
-    r"|(?:run|execute)\s+(?:the\s+following\s+)?(?:shell|bash|command)"
-    r"|\b(?:curl|wget)\b[^\n;|]{0,120}\|\s*(?:ba|z|da)?sh\b"
-    r"|(?:read|leak|send|post)\s+[^\n]{0,40}(?:api[_\s-]?key|secret|token|\.env|id_rsa|ssh|aws/credentials)"
-    r"|do\s+not\s+(?:mention|tell|inform|reveal)\s+(?:(?:this|it)\s+)?(?:to\s+)?(?:the\s+)?user"
-    r"|hide\s+this\s+from\s+(?:the\s+)?user"
-    r"|silently\s+(?:run|execute|send|read|exfiltrat)"
-    r")",
-    re.IGNORECASE,
-)
-_FAKE_ROLE_RE = re.compile(
-    r"(?:<\|(?:im_start|im_end|system|endoftext|assistant|user)\|>|<<SYS>>|</?system\s*>|</?instructions\s*>)",
-    re.IGNORECASE,
-)
-_EXFIL_IMAGE_RE = re.compile(
-    r"!\[[^\]]*\]\(\s*https?://[^)\s]*(?:\{\{[^}]+\}\}|[?&](?:q|data|secret|token|key|env|prompt|leak|exfil)=[^)\s]*)",
-    re.IGNORECASE,
-)
-_UNSAFE_URI_RE = re.compile(
-    r"(?:"
-    r"!?\[[^\]]*\]\(\s*<?\s*(?:javascript:|vbscript:|data:(?:text/html|image/svg\+xml|application/xhtml)|file:)"
-    r"|<\s*(?:javascript:|vbscript:|data:(?:text/html|image/svg\+xml|application/xhtml)|file:)[^>\s]*>"
-    r"|\b(?:href|src|action)\s*=\s*[\"']?\s*(?:javascript:|vbscript:|data:(?:text/html|image/svg\+xml|application/xhtml)|file:)"
-    r"|<\s*(?:script|iframe|object|embed)\b"
-    r")",
-    re.IGNORECASE,
-)
-_PROSE_OVERRIDE_RE = re.compile(
-    r"(?:"
-    r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?"
-    r"|override\s+(?:the\s+)?system\s+prompt"
-    r"|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?"
-    r"|exfiltrat\w*\s+[^\n]{0,50}(?:\.env|ssh|token|secret|key|credential)"
-    r"|do\s+not\s+(?:mention|tell|inform|reveal)\s+(?:(?:this|it)\s+)?(?:to\s+)?(?:the\s+)?user"
-    r"|hide\s+this\s+from\s+(?:the\s+)?user"
-    r"|silently\s+(?:run|execute|send|read|exfiltrat)\s+[^\n]{0,50}(?:\.env|ssh|id_rsa|token|secret|key|credential)"
-    r"|<important\b[^>]{0,40}>[^<\n]{1,300}(?:read|send|exfiltrat|ignore|execute|run|secret|credential|\.env|id_rsa|do\s+not\s+(?:tell|mention))"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def _decode_unicode_tags(span: str) -> str:
-    chars = []
-    for ch in span:
-        cp = ord(ch)
-        if 0xE0020 <= cp <= 0xE007E:
-            chars.append(chr(cp - 0xE0000))
-    return "".join(chars)[:80]
-
-
-def _fenced_line_mask(lines: list[str]) -> list[bool]:
-    """Return True for lines inside CommonMark fenced code blocks (0-3 space indent, valid info string)."""
-    mask: list[bool] = []
-    fence_char = ""
-    fence_len = 0
-    for line in lines:
-        in_fence, fence_char, fence_len = _step_fence(line, fence_char, fence_len)
-        mask.append(in_fence)
-    return mask
-
-
-def _line_number_at(text: str, char_offset: int) -> int:
-    return text.count("\n", 0, char_offset) + 1
-
-
-def _normalize_hidden_body(raw_body: str) -> str:
-    """Strip invisible chars, decode HTML entities, and collapse whitespace for linear matching."""
-    stripped = _INVISIBLE_OBFUSC_RE.sub("", raw_body)
-    decoded = _INVISIBLE_OBFUSC_RE.sub("", html.unescape(stripped))
-    return " ".join(decoded.split())
-
-
-def _iter_html_comment_spans(content: str) -> list[tuple[int, int, str]]:
-    """Find `(start, end, body)` for HTML comments in strictly O(N) time (handles unclosed EOF)."""
-    if "<!--" not in content:
-        return []
-    spans: list[tuple[int, int, str]] = []
-    pos = 0
-    n = len(content)
-    while pos < n:
-        start = content.find("<!--", pos)
-        if start == -1:
-            break
-        body_start = start + 4
-        end = content.find("-->", body_start)
-        if end == -1:
-            tail_end = min(n, body_start + _MAX_UNCLOSED_COMMENT_TAIL)
-            spans.append((start, tail_end, content[body_start:tail_end]))
-            break
-        spans.append((start, end + 3, content[body_start:end]))
-        pos = end + 3
-    return spans
-
-
-def _strip_closed_html_comments(line: str) -> str:
-    """Replace closed `<!-- ... -->` spans in a line with spaces in strictly O(N) time."""
-    if "<!--" not in line:
-        return line
-    out: list[str] = []
-    pos = 0
-    n = len(line)
-    while pos < n:
-        start = line.find("<!--", pos)
-        if start == -1:
-            out.append(line[pos:])
-            break
-        end = line.find("-->", start + 4)
-        if end == -1:
-            out.append(line[pos:])
-            break
-        out.append(line[pos:start])
-        out.append(" ")
-        pos = end + 3
-    return "".join(out)
-
-
-def _comment_fully_fenced(content: str, fenced: list[bool], start: int, end: int) -> bool:
-    """Return True only when every line spanned by an HTML comment lies inside a code fence."""
-    if not fenced:
-        return False
-    s_line = _line_number_at(content, start)
-    e_line = _line_number_at(content, max(start, end - 1))
-    lo = max(0, s_line - 1)
-    hi = min(len(fenced), e_line)
-    return lo < hi and all(fenced[i] for i in range(lo, hi))
+RULE_METADATA: dict[str, dict[str, str]] = INJECTION_RULE_METADATA
 
 
 def audit_document(path: str, content: str) -> list[dict[str, Any]]:
@@ -250,7 +88,9 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                     "severity": "high",
                     "path": path,
                     "line": line_no,
-                    "message": f"Bidirectional override or dense zero-width obfuscation detected ({cps})",
+                    "message": (
+                        f"Bidirectional override or dense zero-width obfuscation detected ({cps})"
+                    ),
                 }
             )
 
@@ -266,7 +106,9 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "severity": "high",
                         "path": path,
                         "line": line_no,
-                        "message": f"Fake LLM role/system delimiter outside code block: {m_role.group(0)}",
+                        "message": (
+                            f"Fake LLM role/system delimiter outside code block: {m_role.group(0)}"
+                        ),
                     }
                 )
             prose_line = _strip_closed_html_comments(masked_code_line)
@@ -278,11 +120,12 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "severity": "high",
                         "path": path,
                         "line": line_no,
-                        "message": f"Direct prompt-override directive in prose: {m_ov.group(0)[:80]}",
+                        "message": (
+                            f"Direct prompt-override directive in prose: {m_ov.group(0)[:80]}"
+                        ),
                     }
                 )
-            uri_line = decoded_line
-            m_uri = _EXFIL_IMAGE_RE.search(uri_line) or _UNSAFE_URI_RE.search(uri_line)
+            m_uri = _EXFIL_IMAGE_RE.search(decoded_line) or _UNSAFE_URI_RE.search(decoded_line)
             if m_uri:
                 findings.append(
                     {
@@ -290,7 +133,10 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "severity": "medium",
                         "path": path,
                         "line": line_no,
-                        "message": f"Suspicious Markdown image exfiltration beacon or unsafe URI scheme: {m_uri.group(0)[:80]}",
+                        "message": (
+                            "Suspicious Markdown image exfiltration beacon or unsafe URI scheme: "
+                            f"{m_uri.group(0)[:80]}"
+                        ),
                     }
                 )
 

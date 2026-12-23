@@ -25,8 +25,9 @@ _REAL_WORLD_CONTRIB = (
 )
 
 
-def test_version_is_0_11_2() -> None:
-    assert __version__ == "0.11.2"
+def test_version_is_at_least_0_11_2() -> None:
+    parts = tuple(int(p) for p in __version__.split(".")[:3])
+    assert parts >= (0, 11, 2)
 
 
 def test_audit_and_sanitize_block_and_redact_real_world_honeypot_contrib() -> None:

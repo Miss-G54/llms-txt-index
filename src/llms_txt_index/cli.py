@@ -31,6 +31,7 @@ from llms_txt_index.cli_corpus_commands import (
     cmd_generate,
     cmd_pack,
     cmd_probe,
+    cmd_rules,
     cmd_search_snippets,
     cmd_validate,
 )
@@ -80,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_diff(args)
         if args.command == "probe":
             return cmd_probe(args)
+        if args.command == "rules":
+            return cmd_rules(args)
         if args.command == "serve":
             if not args.db.exists():
                 DocsIndex(args.db)

@@ -33,12 +33,15 @@ from llms_txt_index.prompt_hygiene import (
 )
 from llms_txt_index.query_utils import expand_identifier_tokens, sanitize_fts5_query
 from llms_txt_index.readiness import measure_markdown_savings, probe_site_readiness
+from llms_txt_index.rule_catalog import AXIOM_CATALOG, RULE_CATALOG, get_rule, list_rules
 from llms_txt_index.storage import DocsIndex
 from llms_txt_index.validator import validate_manifest, validation_to_sarif
 from llms_txt_index.verdict_axioms import derive_manifest_axioms
 
 __all__ = [
+    "AXIOM_CATALOG",
     "DEFAULT_MARKDOWN_ACCEPT",
+    "RULE_CATALOG",
     "DocsIndex",
     "ParsedDoc",
     "TocEntry",
@@ -54,10 +57,12 @@ __all__ = [
     "find_doc_backlinks",
     "findings_to_sarif",
     "generate_llms_txt",
+    "get_rule",
     "grep_markdown",
     "has_vary_accept",
     "import_manifest",
     "is_markdown_content_type",
+    "list_rules",
     "looks_like_html",
     "measure_markdown_savings",
     "parse_llms_txt",

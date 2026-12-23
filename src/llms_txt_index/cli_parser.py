@@ -286,6 +286,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats = sub.add_parser("stats", help="Show index statistics")
     p_stats.add_argument("--json", action="store_true")
 
+    p_rules = sub.add_parser(
+        "rules",
+        help="List all LTI-* prompt-hygiene & manifest-validation rules and AXIOM-LTI-* axioms",
+    )
+    p_rules.add_argument(
+        "--category",
+        choices=("all", "prompt_hygiene", "manifest_validation", "verdict_axiom"),
+        default="all",
+        help="Filter by rule category (default: all)",
+    )
+    p_rules.add_argument(
+        "--severity",
+        choices=("", "error", "high", "warning", "medium", "note", "low"),
+        default="",
+        help="Filter rules by severity or SARIF level",
+    )
+    p_rules.add_argument(
+        "--no-axioms",
+        action="store_true",
+        help="Omit proof-carrying AXIOM-LTI-* verdict axioms from output",
+    )
+    p_rules.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="Output format: text or json",
+    )
+    p_rules.add_argument("--json", action="store_true", help="Alias for --format json")
+
     p_serve = sub.add_parser("serve", help="Run stdio MCP server (read-only by default)")
     p_serve.add_argument(
         "--allow-annotations",

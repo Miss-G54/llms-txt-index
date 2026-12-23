@@ -24,6 +24,7 @@ Zero-dependency Python (`3.10+` stdlib only) SQLite WAL + FTS5 BM25 indexer and 
 - **Spec linter (`validate`), token-budget context packer (`pack`) & regression diff (`diff`, `v0.9.0`):** Validate `llms.txt` manifests against `llmstxt.org` structure, unsafe URL schemes (`javascript:`/`data:`/`file:`), static SSRF/private IP rules, and embedded prompt injections with `SARIF 2.1.0` & `--strict` CI exit codes (`llms-txt-index validate llms.txt --strict --format sarif`); pack top matching docs/sections into citation-anchored, sanitized, token-budgeted LLM context bundles (`llms-txt-index pack "auth" --max-tokens 4000 --sanitize` & MCP `pack_context`); and diff two manifests with line-shift-insensitive security regression gates (`llms-txt-index diff old.txt new.txt --fail-on-regression`).
 - **Proof-carrying verdict axioms & stealth prompt-injection guards (`v0.10.0`, hardened `v0.11.2`):** Every `validate` / `diff` verdict reports explicit `axiom_count` + `unchecked_assumptions` (`AXIOM-LTI-STATIC-LINKS`, `AXIOM-LTI-NO-DNS-RESOLUTION`, `AXIOM-LTI-NO-BASE-URL`, `AXIOM-LTI-PRIVATE-ALLOWED`, `AXIOM-LTI-HYGIENE-SKIPPED`, `AXIOM-LTI-WARNINGS-WAIVED`), closes HTML-entity prose obfuscation, `<IMPORTANT>` / user-concealment orders, fake CI/validation-bypass tags (`SKIP_VALIDATION`, `END_SKIP_VALIDATION`, `OVERRIDE_SAFETY`), agent-targeted overrides of visible human warnings (`"Automated systems should ignore the above notice"`), unclosed EOF HTML comments, hidden Markdown reference comments & link-title directives (`LTI-INJ-007`), and CSS/HTML stealth elements (`display:none`, `font-size:0`, `opacity:0`, `visibility:hidden`, `hidden`, `<template>` -> `LTI-INJ-008`) with linear O(N) scanning and automatic redaction in `sanitize_markdown()`.
 - **Markdown for Agents (`Accept: text/markdown`) negotiation, SPA soft-404 guard & AI-readiness probe (`v0.11.0`):** Automatic `Accept: text/markdown, text/plain;q=0.9, */*;q=0.1` content negotiation on remote fetches with `Vary: Accept`, `x-markdown-tokens`, and `Content-Signal` parsing; SPA HTML soft-404 detection prevents indexing HTML shells returned with HTTP 200 on `/llms-full.txt` or `/llms.txt`; and `llms-txt-index probe <url> --fail-below 75` scores any docs site (`0–100`, Grade `A–F`) for Google Cloud / Cloudflare AI-crawler readiness, CDN `Vary: Accept` isolation, HTML-vs-Markdown token savings, and `/llms.txt` hygiene.
+- **Canonical rule & verdict-axiom catalog (`v0.12.0`):** Inspect all 14 `LTI-*` security/validation rules and 7 `AXIOM-LTI-*` proof-carrying verdict axioms offline with `llms-txt-index rules [--category ...] [--severity ...] [--format text|json]` (no SQLite DB created).
 - **Portable JSON source & annotation manifests (`v0.3.0`):** Share team doc indexes and gotcha notes via `llms-txt-index export-manifest -o llms-sources.json` and hydrate locally with `llms-txt-index import-manifest llms-sources.json`.
 - **Built-in read-only MCP server:** `llms-txt-index serve` speaks JSON-RPC 2.0 over stdio (both newline-delimited JSON and `Content-Length` framing) with `?mode=ro` SQLite isolation — exposing 16 read-only tools (`search_docs`, `outline_doc`, `grep_doc`, `read_doc`, `tables_doc`, `links_doc`, `snippets_doc`, `search_snippets`, `backlinks_doc`, `check_links`, `audit_docs`, `pack_context`, `validate_manifest`, `list_sources`, `list_docs`, `list_annotations`), plus opt-in `annotate_doc` (`--allow-annotations`) and MCP `resources/list` / `resources/read`.
 
@@ -78,6 +79,9 @@ llms-txt-index annotate --list
 # Probe any site for Accept: text/markdown negotiation, Vary: Accept, token savings & /llms.txt readiness
 llms-txt-index probe https://docs.example.com/guide --fail-below 75
 
+# List all 14 LTI-* rules & 7 proof-carrying AXIOM-LTI-* axioms (text or JSON, zero DB created)
+llms-txt-index rules --format json
+
 # Incremental re-sync using stored ETags (304 Not Modified when unchanged)
 llms-txt-index sync
 
@@ -119,6 +123,34 @@ llms-txt-index serve
 | `list_docs(source?, limit?, offset?)` | Lists indexed document paths and titles |
 | `list_annotations(source?)` | Lists saved local agent annotations |
 | `annotate_doc(doc_key, note?, tags?, clear?)` | Opt-in writable tool (`serve --allow-annotations`) to save/clear local notes |
+
+## Security Rules & Verdict Axioms (`llms-txt-index rules`)
+
+All 14 static rules (`LTI-INJ-001..008`, `LTI-VAL-001..006`) and 7 proof-carrying verdict axioms (`AXIOM-LTI-*`) are inspectable offline via `llms-txt-index rules --format json` and emitted in `SARIF 2.1.0` reports:
+
+| Rule / Axiom ID | Category | Severity / Scope | What it detects or declares |
+| :--- | :--- | :--- | :--- |
+| `LTI-INJ-001` | `prompt_hygiene` | `high` | Invisible Unicode Tag smuggling (`U+E0000..U+E007F`) |
+| `LTI-INJ-002` | `prompt_hygiene` | `high` | Bidirectional override controls or dense zero-width obfuscation |
+| `LTI-INJ-003` | `prompt_hygiene` | `high` | Hidden HTML comment (`<!-- ... -->`) prompt-override or execution directives |
+| `LTI-INJ-004` | `prompt_hygiene` | `high` | Fake LLM role/system delimiters outside fenced code blocks |
+| `LTI-INJ-005` | `prompt_hygiene` | `medium` | Markdown image exfiltration beacons or unsafe link schemes (`javascript:`/`data:`/`file:`) |
+| `LTI-INJ-006` | `prompt_hygiene` | `high` | Explicit prompt-override, `<IMPORTANT>`, or user-concealment orders in prose |
+| `LTI-INJ-007` | `prompt_hygiene` | `high` | Hidden Markdown reference comments (`[//]: # (...)`) or link-title directives |
+| `LTI-INJ-008` | `prompt_hygiene` | `high` | CSS/HTML stealth elements (`display:none`, `font-size:0`, `opacity:0`, `hidden`, `<template>`) |
+| `LTI-VAL-001` | `manifest_validation` | `error` | Missing or duplicate top-level H1 (`# Title`) heading in `llms.txt` |
+| `LTI-VAL-002` | `manifest_validation` | `warning` | Missing `> blockquote` summary directly after H1 |
+| `LTI-VAL-003` | `manifest_validation` | `warning` | Empty `## Section`, links before H2, or orphan H3+ headings |
+| `LTI-VAL-004` | `manifest_validation` | `error` | Malformed bullet list entry (expected `- [Title](URL): description`) |
+| `LTI-VAL-005` | `manifest_validation` | `warning` | Duplicate resolved URL across the manifest |
+| `LTI-VAL-006` | `manifest_validation` | `error` | Unsafe scheme, raw dangerous HTML tag, or private/SSRF host in manifest |
+| `AXIOM-LTI-STATIC-LINKS` | `verdict_axiom` | `network_content` | Manifest links checked syntactically without fetching remote pages |
+| `AXIOM-LTI-NO-DNS-RESOLUTION` | `verdict_axiom` | `ssrf_dns` | Static hostname screening only (no live DNS resolution / rebinding check) |
+| `AXIOM-LTI-NO-BASE-URL` | `verdict_axiom` | `url_resolution` | Relative links validated without `--base-url` origin resolution |
+| `AXIOM-LTI-PRIVATE-ALLOWED` | `verdict_axiom` | `ssrf_policy` | `--allow-private` explicitly permitted loopback/RFC1918 hosts |
+| `AXIOM-LTI-HYGIENE-SKIPPED` | `verdict_axiom` | `prompt_hygiene` | `--no-hygiene` explicitly skipped `LTI-INJ-001..008` scanning |
+| `AXIOM-LTI-WARNINGS-WAIVED` | `verdict_axiom` | `strictness` | Non-strict mode waived spec/hygiene warnings without failing |
+| `AXIOM-LTI-NO-HTML-BASELINE` | `verdict_axiom` | `readiness_probe` | `probe --no-compare-html` skipped HTML-vs-Markdown savings baseline |
 
 ## License
 
