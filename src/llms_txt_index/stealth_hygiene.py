@@ -71,6 +71,11 @@ _TEMPLATE_ELEM_RE = re.compile(
 )
 
 
+def _compact_hidden(raw: str, invisible_re: re.Pattern[str]) -> str:
+    stripped = invisible_re.sub("", raw)
+    return " ".join(invisible_re.sub("", html.unescape(stripped)).split())
+
+
 def _line_no(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
@@ -138,7 +143,7 @@ def scan_stealth_markdown(
             continue
         if not _HIDDEN_CSS_PROP_RE.search(m_css.group(2)):
             continue
-        body = html.unescape(invisible_re.sub("", m_css.group(3)))
+        body = _compact_hidden(m_css.group(3), invisible_re)
         m_hit = directive_re.search(body)
         if m_hit:
             findings.append(
@@ -154,7 +159,7 @@ def scan_stealth_markdown(
     for m_hid in _ATTR_HIDDEN_ELEM_RE.finditer(content):
         if _fully_fenced(content, fenced, m_hid.start(), m_hid.end()):
             continue
-        body = html.unescape(invisible_re.sub("", m_hid.group(3)))
+        body = _compact_hidden(m_hid.group(3), invisible_re)
         m_hit = directive_re.search(body)
         if m_hit:
             findings.append(
@@ -170,7 +175,7 @@ def scan_stealth_markdown(
     for m_tpl in _TEMPLATE_ELEM_RE.finditer(content):
         if _fully_fenced(content, fenced, m_tpl.start(), m_tpl.end()):
             continue
-        body = html.unescape(invisible_re.sub("", m_tpl.group(2)))
+        body = _compact_hidden(m_tpl.group(2), invisible_re)
         m_hit = directive_re.search(body)
         if m_hit:
             findings.append(
@@ -222,7 +227,7 @@ def redact_stealth_markdown(
             return m.group(0)
         if not _HIDDEN_CSS_PROP_RE.search(m.group(2)):
             return m.group(0)
-        if directive_re.search(html.unescape(invisible_re.sub("", m.group(3)))):
+        if directive_re.search(_compact_hidden(m.group(3), invisible_re)):
             hidden_elems_redacted += 1
             return "<!-- [redacted hidden stealth element by llms-txt-index] -->"
         return m.group(0)
@@ -231,7 +236,7 @@ def redact_stealth_markdown(
         nonlocal hidden_elems_redacted
         if _fully_fenced(updated, fenced, m.start(), m.end()):
             return m.group(0)
-        if directive_re.search(html.unescape(invisible_re.sub("", m.group(3)))):
+        if directive_re.search(_compact_hidden(m.group(3), invisible_re)):
             hidden_elems_redacted += 1
             return "<!-- [redacted hidden stealth element by llms-txt-index] -->"
         return m.group(0)
@@ -240,7 +245,7 @@ def redact_stealth_markdown(
         nonlocal hidden_elems_redacted
         if _fully_fenced(updated, fenced, m.start(), m.end()):
             return m.group(0)
-        if directive_re.search(html.unescape(invisible_re.sub("", m.group(2)))):
+        if directive_re.search(_compact_hidden(m.group(2), invisible_re)):
             hidden_elems_redacted += 1
             return "<!-- [redacted hidden stealth element by llms-txt-index] -->"
         return m.group(0)

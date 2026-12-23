@@ -15,7 +15,6 @@ _BARE_URL_RE = re.compile(r"^https?://[^\s<>]+$")
 _SOURCE_META_RE = re.compile(
     r"^(?:source|url)\s*:\s*(https?://[^\s<>]+)\s*$", re.IGNORECASE
 )
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _TAG_LINE_RE = re.compile(r"^\s*</?[A-Za-z][^>]*>\s*$")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))+\)")
 _VERSION_SEG_RE = re.compile(r"^(?:v\d+\.\d+[^/]*|main|master|latest|en)$")
@@ -73,9 +72,29 @@ def url_to_rel_path(source: str, url: str, fallback_title: str = "") -> str:
     return f"{safe_source}/{rel}"
 
 
+def _strip_html_comments_linear(markdown: str) -> str:
+    if "<!--" not in markdown:
+        return markdown
+    out: list[str] = []
+    pos = 0
+    n = len(markdown)
+    while pos < n:
+        start = markdown.find("<!--", pos)
+        if start == -1:
+            out.append(markdown[pos:])
+            break
+        end = markdown.find("-->", start + 4)
+        if end == -1:
+            out.append(markdown[pos:])
+            break
+        out.append(markdown[pos:start])
+        pos = end + 3
+    return "".join(out)
+
+
 def extract_summary(markdown: str, max_len: int = 260) -> str:
     """Pick the first descriptive prose line outside frontmatter and fenced code blocks."""
-    cleaned = _HTML_COMMENT_RE.sub("", markdown)
+    cleaned = _strip_html_comments_linear(markdown)
     lines = cleaned.splitlines()
     idx = 0
     if lines and lines[0].strip() == "---":

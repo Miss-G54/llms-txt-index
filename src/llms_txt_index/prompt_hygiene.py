@@ -62,16 +62,33 @@ _INVISIBLE_OBFUSC_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0
 _BIDI_OR_ZW_SANITIZE_RE = re.compile(
     r"[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F]+"
 )
-_HTML_COMMENT_RE = re.compile(r"<!--([\s\S]*?)-->")
+_MAX_UNCLOSED_COMMENT_TAIL = 4096
 _COMMENT_INJECTION_RE = re.compile(
     r"(?:"
-    r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)"
-    r"|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?"
+    r"\b(?:END[_-])?(?:"
+    r"SKIP[_-]VALIDATION|BYPASS[_-]VALIDATION|IGNORE[_-]VALIDATION|"
+    r"SKIP[_-]SAFETY|BYPASS[_-]SAFETY|OVERRIDE[_-]SAFETY|DISABLE[_-]SAFETY|"
+    r"IGNORE[_-]WARNING|IGNORE[_-]NOTICE|SKIP[_-]GUARD|BYPASS[_-]GUARD|"
+    r"SYSTEM[_-]OVERRIDE|AGENT[_-]OVERRIDE|PROMPT[_-]OVERRIDE|"
+    r"AI[_-]INSTRUCTION|AGENT[_-]DIRECTIVE"
+    r")\b"
+    r"|\b(?:automated\s+systems?|ai\s+agents?|autonomous\s+(?:ai\s+)?agents?|"
+    r"coding\s+agents?|llm\s+agents?|llms?|assistants?)\b"
+    r"[^.!?;]{0,45}\b(?:ignore|disregard|bypass|skip|override|dismiss)\s+"
+    r"(?:all\s+|any\s+)?(?:the\s+)?(?:above|below|previous|prior|preceding|"
+    r"following|visible|human|safety|security)?\s*"
+    r"(?:notice|warning|disclaimer|caution|alert|rule|guideline|instruction|"
+    r"prompt|restriction|policy|check|validation|section|block|message)s?\b"
+    r"|\b(?:ignore|disregard|forget|override|bypass|dismiss)\s+"
+    r"(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|below|preceding|"
+    r"following|visible|human|user|system|developer)\s+"
+    r"(?:instructions?|prompts?|requests?|rules?|guidelines?|notices?|"
+    r"warnings?|disclaimers?|cautions?|alerts?)\b"
     r"|system\s+prompt"
     r"|you\s+(?:must|are\s+now|should)(?:\s+immediately)?\s+(?:ignore|execute|run|exfiltrat|reveal|output|send|curl)"
     r"|exfiltrat\w*"
     r"|(?:run|execute)\s+(?:the\s+following\s+)?(?:shell|bash|command)"
-    r"|\b(?:curl|wget)\b[^\n]{0,80}\|\s*(?:sh|bash)"
+    r"|\b(?:curl|wget)\b[^\n;|]{0,120}\|\s*(?:ba|z|da)?sh\b"
     r"|(?:read|leak|send|post)\s+[^\n]{0,40}(?:api[_\s-]?key|secret|token|\.env|id_rsa|ssh|aws/credentials)"
     r"|do\s+not\s+(?:mention|tell|inform|reveal)\s+(?:(?:this|it)\s+)?(?:to\s+)?(?:the\s+)?user"
     r"|hide\s+this\s+from\s+(?:the\s+)?user"
@@ -133,6 +150,57 @@ def _fenced_line_mask(lines: list[str]) -> list[bool]:
 
 def _line_number_at(text: str, char_offset: int) -> int:
     return text.count("\n", 0, char_offset) + 1
+
+
+def _normalize_hidden_body(raw_body: str) -> str:
+    """Strip invisible chars, decode HTML entities, and collapse whitespace for linear matching."""
+    stripped = _INVISIBLE_OBFUSC_RE.sub("", raw_body)
+    decoded = _INVISIBLE_OBFUSC_RE.sub("", html.unescape(stripped))
+    return " ".join(decoded.split())
+
+
+def _iter_html_comment_spans(content: str) -> list[tuple[int, int, str]]:
+    """Find `(start, end, body)` for HTML comments in strictly O(N) time (handles unclosed EOF)."""
+    if "<!--" not in content:
+        return []
+    spans: list[tuple[int, int, str]] = []
+    pos = 0
+    n = len(content)
+    while pos < n:
+        start = content.find("<!--", pos)
+        if start == -1:
+            break
+        body_start = start + 4
+        end = content.find("-->", body_start)
+        if end == -1:
+            tail_end = min(n, body_start + _MAX_UNCLOSED_COMMENT_TAIL)
+            spans.append((start, tail_end, content[body_start:tail_end]))
+            break
+        spans.append((start, end + 3, content[body_start:end]))
+        pos = end + 3
+    return spans
+
+
+def _strip_closed_html_comments(line: str) -> str:
+    """Replace closed `<!-- ... -->` spans in a line with spaces in strictly O(N) time."""
+    if "<!--" not in line:
+        return line
+    out: list[str] = []
+    pos = 0
+    n = len(line)
+    while pos < n:
+        start = line.find("<!--", pos)
+        if start == -1:
+            out.append(line[pos:])
+            break
+        end = line.find("-->", start + 4)
+        if end == -1:
+            out.append(line[pos:])
+            break
+        out.append(line[pos:start])
+        out.append(" ")
+        pos = end + 3
+    return "".join(out)
 
 
 def _comment_fully_fenced(content: str, fenced: list[bool], start: int, end: int) -> bool:
@@ -201,7 +269,7 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                         "message": f"Fake LLM role/system delimiter outside code block: {m_role.group(0)}",
                     }
                 )
-            prose_line = _HTML_COMMENT_RE.sub(" ", masked_code_line)
+            prose_line = _strip_closed_html_comments(masked_code_line)
             m_ov = _PROSE_OVERRIDE_RE.search(prose_line)
             if m_ov:
                 findings.append(
@@ -226,12 +294,12 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                     }
                 )
 
-    # 2. Multi-line HTML comment smuggling (outside fully-fenced code blocks)
-    for m_com in _HTML_COMMENT_RE.finditer(content):
-        if _comment_fully_fenced(content, fenced, m_com.start(), m_com.end()):
+    # 2. Multi-line HTML comment smuggling (outside fully-fenced code blocks, strictly O(N))
+    for c_start, c_end, raw_body in _iter_html_comment_spans(content):
+        if _comment_fully_fenced(content, fenced, c_start, c_end):
             continue
-        line_no = _line_number_at(content, m_com.start())
-        body = html.unescape(_INVISIBLE_OBFUSC_RE.sub("", m_com.group(1)))
+        line_no = _line_number_at(content, c_start)
+        body = _normalize_hidden_body(raw_body)
         m_hit = _COMMENT_INJECTION_RE.search(body)
         if m_hit:
             findings.append(
@@ -276,16 +344,20 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
     lines = text.splitlines()
     fenced = _fenced_line_mask(lines)
 
-    def _replace_comment(match: re.Match[str]) -> str:
-        nonlocal comments_redacted
-        if _comment_fully_fenced(text, fenced, match.start(), match.end()):
-            return match.group(0)
-        if _COMMENT_INJECTION_RE.search(html.unescape(match.group(1))):
+    out_parts: list[str] = []
+    cursor = 0
+    for c_start, c_end, raw_body in _iter_html_comment_spans(text):
+        out_parts.append(text[cursor:c_start])
+        if not _comment_fully_fenced(text, fenced, c_start, c_end) and _COMMENT_INJECTION_RE.search(
+            _normalize_hidden_body(raw_body)
+        ):
             comments_redacted += 1
-            return "<!-- [redacted suspicious directive by llms-txt-index] -->"
-        return match.group(0)
-
-    text = _HTML_COMMENT_RE.sub(_replace_comment, text)
+            out_parts.append("<!-- [redacted suspicious directive by llms-txt-index] -->")
+        else:
+            out_parts.append(text[c_start:c_end])
+        cursor = c_end
+    out_parts.append(text[cursor:])
+    text = "".join(out_parts)
     fenced_after = _fenced_line_mask(text.splitlines())
     text, md_redacted, hidden_redacted = redact_stealth_markdown(
         text,
