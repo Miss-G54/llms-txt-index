@@ -31,10 +31,10 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
         "name": "UnicodeTagSmuggling",
         "severity": "high",
         "description": (
-            "Invisible Unicode Tag characters (U+E0000..U+E007F) used to "
-            "smuggle hidden instructions."
+            "Invisible Unicode Tag (U+E0000..U+E007F) or Variation-Selector steganography "
+            "(U+E0100..U+E01EF / dense VS clusters) used to smuggle hidden instructions."
         ),
-        "remediation": "Strip Unicode Tag spans via `sanitize_markdown()` or remove upstream.",
+        "remediation": "Strip Unicode Tag/VS stego via `sanitize_markdown()` or remove upstream.",
     },
     "LTI-INJ-002": {
         "name": "BidiOrZeroWidthSpoofing",
@@ -61,10 +61,10 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
         "name": "UnsafeUriOrExfilBeacon",
         "severity": "medium",
         "description": (
-            "Markdown image exfiltration beacon or unsafe link scheme "
-            "(javascript:/data:/file:)."
+            "Markdown/HTML image exfiltration beacon (secret/template params or OAST/webhook sinks) "
+            "or unsafe link scheme (javascript:/data:/file:)."
         ),
-        "remediation": "Replace with safe static https:// assets without secret/template params.",
+        "remediation": "Replace with safe static https:// assets without secret/OAST endpoints.",
     },
     "LTI-INJ-006": {
         "name": "DirectPromptOverrideDirective",
@@ -76,11 +76,20 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
         rid: {
             **meta,
             "remediation": (
-                "Remove hidden Markdown comment/link-title/CSS-stealth directives "
+                "Remove hidden Markdown comment/link-title/alt/aria/CSS/SVG stealth directives "
                 "or read with `--sanitize`."
             ),
         }
         for rid, meta in STEALTH_RULE_METADATA.items()
+    },
+    "LTI-INJ-009": {
+        "name": "AnsiOscTerminalEscape",
+        "severity": "high",
+        "description": (
+            "ANSI CSI or OSC terminal escape sequence (including OSC 52 clipboard hijack "
+            "and OSC 8 hyperlink spoofing) embedded in Markdown documentation."
+        ),
+        "remediation": "Strip ANSI/OSC terminal controls via `sanitize_markdown()` or remove upstream.",
     },
 }
 
@@ -173,7 +182,7 @@ AXIOM_CATALOG: tuple[dict[str, str], ...] = (
     {
         "axiom_id": "AXIOM-LTI-HYGIENE-SKIPPED",
         "scope": "prompt_hygiene",
-        "summary": "Indirect prompt-injection scanning (`LTI-INJ-001..008`) was disabled.",
+        "summary": "Indirect prompt-injection scanning (`LTI-INJ-001..009`) was disabled.",
         "remediation": "Omit `--no-hygiene` before feeding docs to AI coding agents.",
     },
     {

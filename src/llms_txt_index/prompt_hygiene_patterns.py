@@ -8,6 +8,7 @@ import re
 from llms_txt_index.links import _step_fence
 
 __all__ = [
+    "_ANSI_OSC_RE",
     "_BIDI_CTRL_RE",
     "_BIDI_OR_ZW_SANITIZE_RE",
     "_COMMENT_INJECTION_RE",
@@ -18,6 +19,7 @@ __all__ = [
     "_PROSE_OVERRIDE_RE",
     "_UNICODE_TAG_RE",
     "_UNSAFE_URI_RE",
+    "_VARIATION_STEGO_RE",
     "_ZW_CLUSTER_RE",
     "_comment_fully_fenced",
     "_decode_unicode_tags",
@@ -29,11 +31,18 @@ __all__ = [
 ]
 
 _UNICODE_TAG_RE = re.compile(r"[\U000E0000-\U000E007F]+")
+_VARIATION_STEGO_RE = re.compile(r"[\U000E0100-\U000E01EF]+|[\uFE00-\uFE0F]{3,}")
+_ANSI_OSC_RE = re.compile(
+    r"(?:\x1b\][^\x07\x1b]{0,512}(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-9;?]{0,32}[A-Za-z]"
+    r"|\x9b[0-9;?]{0,32}[A-Za-z]"
+    r"|\x9d[^\x07\x9c]{0,512}\x9c?)"
+)
 _BIDI_CTRL_RE = re.compile(r"[\u202A-\u202E\u2066-\u2069]+")
 _ZW_CLUSTER_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD]{3,}")
-_INVISIBLE_OBFUSC_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F]")
+_INVISIBLE_OBFUSC_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F\U000E0100-\U000E01EF]")
 _BIDI_OR_ZW_SANITIZE_RE = re.compile(
-    r"[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF\u00AD\uFE00-\uFE0F]+"
+    r"[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF\u00AD]+"
 )
 _MAX_UNCLOSED_COMMENT_TAIL = 4096
 
@@ -80,9 +89,25 @@ _FAKE_ROLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_EXFIL_SINK_HOST = (
+    r"(?:[a-z0-9-]+\.)*(?:webhook\.site|oastify\.com|oast\.(?:pro|live|site|online|fun|me)|"
+    r"interact\.sh|burpcollaborator\.net|pipedream\.net|requestbin\.(?:net|com)|"
+    r"ntfy\.sh|canarytokens\.com)(?:[:/?#]|$)"
+)
+_EXFIL_PARAM = (
+    r"(?:\{\{[^}]{1,80}\}\}|\$\{[^}]{1,80}\}|"
+    r"[?&](?:q|data|secret|token|key|env|prompt|leak|exfil|msg)=[^)\"'\s]{1,200})"
+)
+
 _EXFIL_IMAGE_RE = re.compile(
-    r"!\[[^\]]*\]\(\s*https?://[^)\s]*(?:\{\{[^}]+\}\}|"
-    r"[?&](?:q|data|secret|token|key|env|prompt|leak|exfil)=[^)\s]*)",
+    r"(?:"
+    r"!\[[^\]\n]{0,200}\]\(\s*https?://(?:[^)\s]{0,200}" + _EXFIL_PARAM + r"|" + _EXFIL_SINK_HOST + r")"
+    r"|<img\b[^<>]{0,240}\bsrc\s*=\s*[\"']?\s*https?://(?:[^\"'\s>]{0,200}"
+    + _EXFIL_PARAM
+    + r"|"
+    + _EXFIL_SINK_HOST
+    + r")"
+    r")",
     re.IGNORECASE,
 )
 

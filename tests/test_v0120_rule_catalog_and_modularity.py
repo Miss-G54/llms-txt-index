@@ -36,13 +36,13 @@ def _collect_ast_ids() -> tuple[set[str], set[str]]:
 
 
 def test_version_and_catalog_counts() -> None:
-    assert __version__ == "0.12.0"
-    assert len(RULE_CATALOG) == 14
+    assert __version__ == "0.13.0"
+    assert len(RULE_CATALOG) == 15
     assert len(AXIOM_CATALOG) == 7
 
     cat = list_rules()
-    assert cat["version"] == "0.12.0"
-    assert cat["rule_count"] == 14
+    assert cat["version"] == "0.13.0"
+    assert cat["rule_count"] == 15
     assert cat["axiom_count"] == 7
     assert set(RULE_METADATA.keys()) | set(VALIDATOR_RULE_METADATA.keys()) == {
         r["rule_id"] for r in cat["rules"]
@@ -51,7 +51,7 @@ def test_version_and_catalog_counts() -> None:
 
 def test_list_rules_filters_and_get_rule() -> None:
     hyg = list_rules(category="prompt_hygiene")
-    assert hyg["rule_count"] == 8
+    assert hyg["rule_count"] == 9
     assert hyg["axiom_count"] == 0
     assert all(r["rule_id"].startswith("LTI-INJ-") for r in hyg["rules"])
 
@@ -64,7 +64,7 @@ def test_list_rules_filters_and_get_rule() -> None:
     assert ax_only["axiom_count"] == 7
 
     no_ax = list_rules(include_axioms=False)
-    assert no_ax["rule_count"] == 14
+    assert no_ax["rule_count"] == 15
     assert no_ax["axiom_count"] == 0
 
     r = get_rule("lti-inj-007")
@@ -81,7 +81,7 @@ def test_cli_rules_json_and_text_zero_db_creation(tmp_path: Path, capsys) -> Non
     assert not db_file.exists(), "`rules` subcommand must not create a SQLite DB"
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload["rule_count"] == 14
+    assert payload["rule_count"] == 15
     assert payload["axiom_count"] == 7
 
     rc_text = main(["--db", str(db_file), "rules", "--category", "manifest_validation"])
@@ -94,7 +94,7 @@ def test_cli_rules_json_and_text_zero_db_creation(tmp_path: Path, capsys) -> Non
     rc_no_ax = main(["--db", str(db_file), "rules", "--no-axioms", "--json"])
     assert rc_no_ax == 0
     payload2 = json.loads(capsys.readouterr().out)
-    assert payload2["rule_count"] == 14
+    assert payload2["rule_count"] == 15
     assert payload2["axiom_count"] == 0
 
 

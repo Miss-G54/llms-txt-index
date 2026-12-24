@@ -13,6 +13,7 @@ from typing import Any
 from llms_txt_index._version import __version__
 from llms_txt_index.links import _mask_inline_code
 from llms_txt_index.prompt_hygiene_patterns import (
+    _ANSI_OSC_RE,
     _BIDI_CTRL_RE,
     _BIDI_OR_ZW_SANITIZE_RE,
     _COMMENT_INJECTION_RE,
@@ -22,6 +23,7 @@ from llms_txt_index.prompt_hygiene_patterns import (
     _PROSE_OVERRIDE_RE,
     _UNICODE_TAG_RE,
     _UNSAFE_URI_RE,
+    _VARIATION_STEGO_RE,
     _ZW_CLUSTER_RE,
     _comment_fully_fenced,
     _decode_unicode_tags,
@@ -76,6 +78,34 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
                     "path": path,
                     "line": line_no,
                     "message": f"Invisible Unicode Tag smuggling detected ({snippet})",
+                }
+            )
+
+        m_vs = _VARIATION_STEGO_RE.search(line)
+        if m_vs:
+            findings.append(
+                {
+                    "rule_id": "LTI-INJ-001",
+                    "severity": "high",
+                    "path": path,
+                    "line": line_no,
+                    "message": (
+                        f"Invisible Variation-Selector steganography detected (len={len(m_vs.group(0))})"
+                    ),
+                }
+            )
+
+        m_ansi = _ANSI_OSC_RE.search(line)
+        if m_ansi:
+            findings.append(
+                {
+                    "rule_id": "LTI-INJ-009",
+                    "severity": "high",
+                    "path": path,
+                    "line": line_no,
+                    "message": (
+                        f"ANSI/OSC terminal escape or clipboard sequence detected ({m_ansi.group(0)[:24]!r})"
+                    ),
                 }
             )
 
@@ -179,12 +209,15 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
         return "", {
             "unicode_tags_removed": 0,
             "bidi_controls_removed": 0,
+            "ansi_escapes_removed": 0,
             "comments_redacted": 0,
             "hidden_elements_redacted": 0,
         }
 
     text, tag_count = _UNICODE_TAG_RE.subn("", content)
+    text, vs_count = _VARIATION_STEGO_RE.subn("", text)
     text, bidi_count = _BIDI_OR_ZW_SANITIZE_RE.subn("", text)
+    text, ansi_count = _ANSI_OSC_RE.subn("", text)
     comments_redacted = 0
 
     lines = text.splitlines()
@@ -212,8 +245,9 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
         invisible_re=_INVISIBLE_OBFUSC_RE,
     )
     return text, {
-        "unicode_tags_removed": tag_count,
+        "unicode_tags_removed": tag_count + vs_count,
         "bidi_controls_removed": bidi_count,
+        "ansi_escapes_removed": ansi_count,
         "comments_redacted": comments_redacted + md_redacted,
         "hidden_elements_redacted": hidden_redacted,
     }
