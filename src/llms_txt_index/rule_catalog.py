@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from llms_txt_index._version import __version__
+from llms_txt_index.embedded_metadata_hygiene import EMBEDDED_METADATA_RULE_METADATA
 from llms_txt_index.frontmatter_hygiene import FRONTMATTER_RULE_METADATA
 from llms_txt_index.stealth_hygiene import STEALTH_RULE_METADATA
 
@@ -93,6 +94,7 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
         "remediation": "Strip ANSI/OSC terminal controls via `sanitize_markdown()` or remove upstream.",
     },
     **FRONTMATTER_RULE_METADATA,
+    **EMBEDDED_METADATA_RULE_METADATA,
 }
 
 VALIDATOR_RULE_METADATA: dict[str, dict[str, str]] = {

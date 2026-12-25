@@ -16,8 +16,8 @@ from llms_txt_index.storage import DocsIndex
 
 
 def test_v0140_version_and_lti_inj_010_in_catalog() -> None:
-    assert __version__ == "0.14.0"
-    assert len(RULE_CATALOG) == 16
+    assert __version__ == "0.15.0"
+    assert len(RULE_CATALOG) == 17
     rule = get_rule("LTI-INJ-010")
     assert rule is not None
     assert rule["severity"] == "high"
@@ -191,7 +191,7 @@ def test_cli_rules_and_sarif_emit_lti_inj_010(tmp_path: Path, capsys) -> None:
     rc_rules = main(["--db", str(db_file), "rules", "--format", "json"])
     assert rc_rules == 0
     rules_out = json.loads(capsys.readouterr().out)
-    assert rules_out["rule_count"] == 16
+    assert rules_out["rule_count"] == 17
     assert any(r["rule_id"] == "LTI-INJ-010" for r in rules_out["rules"])
 
     rc_audit = main(["--db", str(db_file), "audit", "--format", "sarif"])

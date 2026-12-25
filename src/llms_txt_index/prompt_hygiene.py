@@ -11,6 +11,10 @@ import html
 from typing import Any
 
 from llms_txt_index._version import __version__
+from llms_txt_index.embedded_metadata_hygiene import (
+    redact_embedded_metadata,
+    scan_embedded_metadata,
+)
 from llms_txt_index.frontmatter_hygiene import (
     redact_frontmatter_and_refs,
     scan_frontmatter_and_refs,
@@ -216,6 +220,19 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
         )
     )
 
+    # 5. Embedded <script>/JSON-LD, <style>, <meta>, hidden <input>, and data-* smuggling (LTI-INJ-011)
+    findings.extend(
+        scan_embedded_metadata(
+            path,
+            content,
+            lines,
+            fenced,
+            directive_re=_COMMENT_INJECTION_RE,
+            fake_role_re=_FAKE_ROLE_RE,
+            invisible_re=_INVISIBLE_OBFUSC_RE,
+        )
+    )
+
     return findings
 
 
@@ -268,12 +285,20 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
         fake_role_re=_FAKE_ROLE_RE,
         invisible_re=_INVISIBLE_OBFUSC_RE,
     )
+    fenced_after_meta = _fenced_line_mask(text.splitlines())
+    text, meta_redacted = redact_embedded_metadata(
+        text,
+        fenced_after_meta,
+        directive_re=_COMMENT_INJECTION_RE,
+        fake_role_re=_FAKE_ROLE_RE,
+        invisible_re=_INVISIBLE_OBFUSC_RE,
+    )
     return text, {
         "unicode_tags_removed": tag_count + vs_count,
         "bidi_controls_removed": bidi_count,
         "ansi_escapes_removed": ansi_count,
         "comments_redacted": comments_redacted + md_redacted,
-        "hidden_elements_redacted": hidden_redacted + fm_redacted,
+        "hidden_elements_redacted": hidden_redacted + fm_redacted + meta_redacted,
     }
 
 
