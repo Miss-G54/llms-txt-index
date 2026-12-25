@@ -303,7 +303,7 @@ wheels = [
 
 [[package]]
 name = "llms-txt-index"
-version = "0.11.0"
+version = "0.14.0"
 source = { editable = "." }
 
 [package.optional-dependencies]

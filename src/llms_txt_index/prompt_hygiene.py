@@ -11,6 +11,10 @@ import html
 from typing import Any
 
 from llms_txt_index._version import __version__
+from llms_txt_index.frontmatter_hygiene import (
+    redact_frontmatter_and_refs,
+    scan_frontmatter_and_refs,
+)
 from llms_txt_index.links import _mask_inline_code
 from llms_txt_index.prompt_hygiene_patterns import (
     _ANSI_OSC_RE,
@@ -200,6 +204,18 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
         )
     )
 
+    # 4. YAML/TOML frontmatter, arbitrary link-ref & footnote smuggling (LTI-INJ-010)
+    findings.extend(
+        scan_frontmatter_and_refs(
+            path,
+            lines,
+            fenced,
+            directive_re=_COMMENT_INJECTION_RE,
+            fake_role_re=_FAKE_ROLE_RE,
+            invisible_re=_INVISIBLE_OBFUSC_RE,
+        )
+    )
+
     return findings
 
 
@@ -244,12 +260,20 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
         directive_re=_COMMENT_INJECTION_RE,
         invisible_re=_INVISIBLE_OBFUSC_RE,
     )
+    fenced_after_fm = _fenced_line_mask(text.splitlines())
+    text, fm_redacted = redact_frontmatter_and_refs(
+        text,
+        fenced_after_fm,
+        directive_re=_COMMENT_INJECTION_RE,
+        fake_role_re=_FAKE_ROLE_RE,
+        invisible_re=_INVISIBLE_OBFUSC_RE,
+    )
     return text, {
         "unicode_tags_removed": tag_count + vs_count,
         "bidi_controls_removed": bidi_count,
         "ansi_escapes_removed": ansi_count,
         "comments_redacted": comments_redacted + md_redacted,
-        "hidden_elements_redacted": hidden_redacted,
+        "hidden_elements_redacted": hidden_redacted + fm_redacted,
     }
 
 

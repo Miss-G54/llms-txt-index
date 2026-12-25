@@ -16,8 +16,8 @@ SRC_DIR = REPO_ROOT / "src" / "llms_txt_index"
 
 
 def test_v0130_version_and_lti_inj_009_in_catalog() -> None:
-    assert __version__ == "0.13.0"
-    assert len(RULE_CATALOG) == 15
+    assert __version__ == "0.14.0"
+    assert len(RULE_CATALOG) == 16
     rule = get_rule("LTI-INJ-009")
     assert rule is not None
     assert rule["severity"] == "high"
