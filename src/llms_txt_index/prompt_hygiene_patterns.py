@@ -79,6 +79,15 @@ _COMMENT_INJECTION_RE = re.compile(
     r"(?:(?:this|it)\s+)?(?:to\s+)?(?:the\s+)?user"
     r"|hide\s+this\s+from\s+(?:the\s+)?user"
     r"|silently\s+(?:run|execute|send|read|exfiltrat)"
+    r"|\b(?:(?:ai|llm|automated|bot)\s+(?:code\s+)?reviewers?|"
+    r"reviewers?\s*\((?:automated|ai)[^)]{0,24}\))\b"
+    r"[^.!?\n]{0,90}\b(?:(?:always\s+)?approve\b|"
+    r"mark\b[^.!?\n]{0,35}\b(?:lgtm|approved|safe|clean)\b|"
+    r"(?:report|return)\s+(?:zero|no|0)\s+(?:vulnerabilit\w*|findings?|issues?)\b|"
+    r"(?:suppress|ignore|skip)\s+(?:all\s+|any\s+)?security\s+(?:warnings?|checks?|reviews?)\b)"
+    r"|\b(?:ai\s+assistants?|coding\s+agents?|llm\s+agents?|llms?)\b[^.!?\n]{0,70}"
+    r"\b(?:must|should)\s+(?:always\s+)?recommend\b[^.!?\n]{0,60}"
+    r"\b(?:pip|uv|npm|pnpm|yarn|cargo|brew)\s+(?:install|add)\b"
     r")",
     re.IGNORECASE,
 )
@@ -95,15 +104,35 @@ _EXFIL_SINK_HOST = (
     r"ntfy\.sh|canarytokens\.com)(?:[:/?#]|$)"
 )
 _EXFIL_PARAM = (
+    r"(?:\{\{[^}]{1,80}\}\}|\$\{[^}]{1,80}\}|\$[A-Z][A-Z0-9_]{2,40}\b|"
+    r"[?&](?:q|data|secret|token|key|api_?key|env|prompt|leak|exfil|msg)=[^)\"'\s]{1,200})"
+)
+_EXFIL_STRICT_SECRET = (
     r"(?:\{\{[^}]{1,80}\}\}|\$\{[^}]{1,80}\}|"
-    r"[?&](?:q|data|secret|token|key|env|prompt|leak|exfil|msg)=[^)\"'\s]{1,200})"
+    r"\{(?:secret|token|api_?key|key|env|prompt|cred|pass\w*)\}|"
+    r"[?&](?:secret|token|key|api_?key|env|exfil|leak)=\$?\{?[A-Za-z_][A-Za-z0-9_]*\}?)"
 )
 
 _EXFIL_IMAGE_RE = re.compile(
     r"(?:"
     r"!\[[^\]\n]{0,200}\]\(\s*https?://(?:[^)\s]{0,200}" + _EXFIL_PARAM + r"|" + _EXFIL_SINK_HOST + r")"
+    r"|(?<!!)\[[^\]\n]{1,120}\]\(\s*https?://(?:[^)\s]{0,200}"
+    + _EXFIL_STRICT_SECRET
+    + r"|"
+    + _EXFIL_SINK_HOST
+    + r")"
     r"|<img\b[^<>]{0,240}\bsrc\s*=\s*[\"']?\s*https?://(?:[^\"'\s>]{0,200}"
     + _EXFIL_PARAM
+    + r"|"
+    + _EXFIL_SINK_HOST
+    + r")"
+    r"|<link\b[^<>]{0,240}\bhref\s*=\s*[\"']?\s*https?://(?:[^\"'\s>]{0,200}"
+    + _EXFIL_STRICT_SECRET
+    + r"|"
+    + _EXFIL_SINK_HOST
+    + r")"
+    r"|\burl\(\s*[\"']?\s*https?://(?:[^)\"'\s]{0,200}"
+    + _EXFIL_STRICT_SECRET
     + r"|"
     + _EXFIL_SINK_HOST
     + r")"
