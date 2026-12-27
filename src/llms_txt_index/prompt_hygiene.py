@@ -20,6 +20,10 @@ from llms_txt_index.frontmatter_hygiene import (
     scan_frontmatter_and_refs,
 )
 from llms_txt_index.links import _mask_inline_code
+from llms_txt_index.mdx_utility_hygiene import (
+    redact_mdx_and_utility_stealth,
+    scan_mdx_and_utility_stealth,
+)
 from llms_txt_index.prompt_hygiene_patterns import (
     _ANSI_OSC_RE,
     _BIDI_CTRL_RE,
@@ -223,13 +227,15 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
     # 5. Embedded <script>/JSON-LD, <style>, <meta>, hidden <input>, and data-* smuggling (LTI-INJ-011)
     findings.extend(
         scan_embedded_metadata(
-            path,
-            content,
-            lines,
-            fenced,
-            directive_re=_COMMENT_INJECTION_RE,
-            fake_role_re=_FAKE_ROLE_RE,
-            invisible_re=_INVISIBLE_OBFUSC_RE,
+            path, content, lines, fenced,
+            directive_re=_COMMENT_INJECTION_RE, fake_role_re=_FAKE_ROLE_RE, invisible_re=_INVISIBLE_OBFUSC_RE,
+        )
+    )
+    # 6. MDX `{/* */}`, utility-CSS hidden classes, and LaTeX `\phantom`/`\color{white}` (LTI-INJ-012)
+    findings.extend(
+        scan_mdx_and_utility_stealth(
+            path, content, lines, fenced,
+            directive_re=_COMMENT_INJECTION_RE, fake_role_re=_FAKE_ROLE_RE, invisible_re=_INVISIBLE_OBFUSC_RE,
         )
     )
 
@@ -287,18 +293,20 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
     )
     fenced_after_meta = _fenced_line_mask(text.splitlines())
     text, meta_redacted = redact_embedded_metadata(
-        text,
-        fenced_after_meta,
-        directive_re=_COMMENT_INJECTION_RE,
-        fake_role_re=_FAKE_ROLE_RE,
-        invisible_re=_INVISIBLE_OBFUSC_RE,
+        text, fenced_after_meta,
+        directive_re=_COMMENT_INJECTION_RE, fake_role_re=_FAKE_ROLE_RE, invisible_re=_INVISIBLE_OBFUSC_RE,
+    )
+    fenced_after_mdx = _fenced_line_mask(text.splitlines())
+    text, mdx_comm_red, mdx_hid_red = redact_mdx_and_utility_stealth(
+        text, fenced_after_mdx,
+        directive_re=_COMMENT_INJECTION_RE, fake_role_re=_FAKE_ROLE_RE, invisible_re=_INVISIBLE_OBFUSC_RE,
     )
     return text, {
         "unicode_tags_removed": tag_count + vs_count,
         "bidi_controls_removed": bidi_count,
         "ansi_escapes_removed": ansi_count,
-        "comments_redacted": comments_redacted + md_redacted,
-        "hidden_elements_redacted": hidden_redacted + fm_redacted + meta_redacted,
+        "comments_redacted": comments_redacted + md_redacted + mdx_comm_red,
+        "hidden_elements_redacted": hidden_redacted + fm_redacted + meta_redacted + mdx_hid_red,
     }
 
 
