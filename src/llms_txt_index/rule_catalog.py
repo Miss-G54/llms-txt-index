@@ -12,6 +12,7 @@ from llms_txt_index.mdx_utility_hygiene import MDX_UTILITY_RULE_METADATA
 from llms_txt_index.memory_persistence_hygiene import MEMORY_PERSISTENCE_RULE_METADATA
 from llms_txt_index.obfuscated_directive_hygiene import OBFUSCATED_DIRECTIVE_RULE_METADATA
 from llms_txt_index.stealth_hygiene import STEALTH_RULE_METADATA
+from llms_txt_index.tool_hijack_hygiene import TOOL_HIJACK_RULE_METADATA
 
 __all__ = [
     "AXIOM_CATALOG",
@@ -103,6 +104,7 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
     **OBFUSCATED_DIRECTIVE_RULE_METADATA,
     **MEMORY_PERSISTENCE_RULE_METADATA,
     **AGENT_COLLUSION_RULE_METADATA,
+    **TOOL_HIJACK_RULE_METADATA,
 }
 
 VALIDATOR_RULE_METADATA: dict[str, dict[str, str]] = {
