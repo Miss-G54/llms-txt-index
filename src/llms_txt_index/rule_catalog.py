@@ -8,6 +8,7 @@ from llms_txt_index._version import __version__
 from llms_txt_index.embedded_metadata_hygiene import EMBEDDED_METADATA_RULE_METADATA
 from llms_txt_index.frontmatter_hygiene import FRONTMATTER_RULE_METADATA
 from llms_txt_index.mdx_utility_hygiene import MDX_UTILITY_RULE_METADATA
+from llms_txt_index.memory_persistence_hygiene import MEMORY_PERSISTENCE_RULE_METADATA
 from llms_txt_index.obfuscated_directive_hygiene import OBFUSCATED_DIRECTIVE_RULE_METADATA
 from llms_txt_index.stealth_hygiene import STEALTH_RULE_METADATA
 
@@ -99,6 +100,7 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
     **EMBEDDED_METADATA_RULE_METADATA,
     **MDX_UTILITY_RULE_METADATA,
     **OBFUSCATED_DIRECTIVE_RULE_METADATA,
+    **MEMORY_PERSISTENCE_RULE_METADATA,
 }
 
 VALIDATOR_RULE_METADATA: dict[str, dict[str, str]] = {
