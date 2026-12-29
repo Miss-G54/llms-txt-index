@@ -23,6 +23,7 @@ from llms_txt_index.frontmatter_hygiene import (
     redact_frontmatter_and_refs,
     scan_frontmatter_and_refs,
 )
+from llms_txt_index.homoglyph_hygiene import redact_homoglyph_directives, scan_homoglyph_directives
 from llms_txt_index.links import _mask_inline_code
 from llms_txt_index.mdx_utility_hygiene import (
     redact_mdx_and_utility_stealth,
@@ -226,6 +227,7 @@ def audit_document(path: str, content: str) -> list[dict[str, Any]]:
     findings.extend(scan_memory_persistence_directives(path, content, lines, fenced, invisible_re=_INVISIBLE_OBFUSC_RE))
     findings.extend(scan_agent_collusion_directives(path, content, lines, fenced, invisible_re=_INVISIBLE_OBFUSC_RE))
     findings.extend(scan_tool_hijack_directives(path, content, lines, fenced, invisible_re=_INVISIBLE_OBFUSC_RE))
+    findings.extend(scan_homoglyph_directives(path, content, lines, fenced, prose_re=_PROSE_OVERRIDE_RE, **kw))
 
     return findings
 
@@ -273,12 +275,13 @@ def sanitize_markdown(content: str) -> tuple[str, dict[str, int]]:
     text, mem_redacted = redact_memory_persistence_directives(text, _fenced_line_mask(text.splitlines()), invisible_re=_INVISIBLE_OBFUSC_RE)
     text, col_redacted = redact_agent_collusion_directives(text, _fenced_line_mask(text.splitlines()), invisible_re=_INVISIBLE_OBFUSC_RE)
     text, tool_redacted = redact_tool_hijack_directives(text, _fenced_line_mask(text.splitlines()), invisible_re=_INVISIBLE_OBFUSC_RE)
+    text, homo_redacted = redact_homoglyph_directives(text, _fenced_line_mask(text.splitlines()), prose_re=_PROSE_OVERRIDE_RE, **kw)
     return text, {
         "unicode_tags_removed": tag_count + vs_count,
         "bidi_controls_removed": bidi_count,
         "ansi_escapes_removed": ansi_count,
         "comments_redacted": comments_redacted + md_redacted + mdx_comm_red,
-        "hidden_elements_redacted": hidden_redacted + fm_redacted + meta_redacted + mdx_hid_red + obf_redacted + mem_redacted + col_redacted + tool_redacted,
+        "hidden_elements_redacted": hidden_redacted + fm_redacted + meta_redacted + mdx_hid_red + obf_redacted + mem_redacted + col_redacted + tool_redacted + homo_redacted,
     }
 
 

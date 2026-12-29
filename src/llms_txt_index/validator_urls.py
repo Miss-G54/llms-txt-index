@@ -28,10 +28,18 @@ _ALLOWED_LINK_SCHEMES = frozenset({"http", "https"})
 _BULLET_PREFIX_RE = re.compile(r"^\s*[-*+]\s+")
 _AUTOLINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^<>\s]+|//[^<>\s]+)>")
 _HTML_ATTR_URL_RE = re.compile(
-    r"""\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""",
+    r"""\b(?:href|src|action|formaction|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""",
     re.IGNORECASE,
 )
-_HTML_DANGEROUS_TAG_RE = re.compile(r"<\s*(script|iframe|object|embed|svg)\b", re.IGNORECASE)
+_HTML_SRCSET_RE = re.compile(r"""\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_HTML_META_REFRESH_URL_RE = re.compile(
+    r"""<\s*meta\b[^>]{0,160}\bcontent\s*=\s*["'][^"']*?\burl\s*=\s*([^"';\s>]+)""",
+    re.IGNORECASE,
+)
+_HTML_DANGEROUS_TAG_RE = re.compile(
+    r"<\s*(script|iframe|object|embed|svg|base|form)\b|<\s*(meta)\b[^>]{0,160}http-equiv\s*=\s*[\"']?refresh\b",
+    re.IGNORECASE,
+)
 _CM_BACKSLASH_ESC_RE = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])")
 
 
@@ -167,6 +175,15 @@ def extract_extra_line_urls(
         u = m_attr.group(1) or m_attr.group(2) or m_attr.group(3) or ""
         if u:
             urls.append(u)
+    for m_ss in _HTML_SRCSET_RE.finditer(masked):
+        raw_ss = m_ss.group(1) or m_ss.group(2) or ""
+        for entry in raw_ss.split(","):
+            tok = entry.strip().split()[0] if entry.strip() else ""
+            if tok:
+                urls.append(tok)
+    for m_mr in _HTML_META_REFRESH_URL_RE.finditer(masked):
+        if m_mr.group(1):
+            urls.append(m_mr.group(1).strip())
 
     m_ref = _REF_DEF_RE.match(line)
     if m_ref:
@@ -176,4 +193,4 @@ def extract_extra_line_urls(
         if ref_t:
             urls.append(ref_t)
 
-    return urls, [m.group(1).lower() for m in _HTML_DANGEROUS_TAG_RE.finditer(masked)]
+    return urls, [(m.group(1) or m.group(2) or "").lower() for m in _HTML_DANGEROUS_TAG_RE.finditer(masked)]

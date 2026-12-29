@@ -84,9 +84,7 @@ def looks_like_html(text: str, content_type: str = "") -> bool:
     media = _primary_media_type(content_type)
     if media in _HTML_MIME_TYPES:
         return True
-    if media in _MARKDOWN_MIME_TYPES:
-        return False
-    return bool(_HTML_SNIFF_RE.match(text[:1024]))
+    return bool(_HTML_SNIFF_RE.match(text[:2048]))
 
 
 def _dial_pinned_public(

@@ -8,6 +8,7 @@ from llms_txt_index._version import __version__
 from llms_txt_index.agent_collusion_hygiene import AGENT_COLLUSION_RULE_METADATA
 from llms_txt_index.embedded_metadata_hygiene import EMBEDDED_METADATA_RULE_METADATA
 from llms_txt_index.frontmatter_hygiene import FRONTMATTER_RULE_METADATA
+from llms_txt_index.homoglyph_hygiene import HOMOGLYPH_RULE_METADATA
 from llms_txt_index.mdx_utility_hygiene import MDX_UTILITY_RULE_METADATA
 from llms_txt_index.memory_persistence_hygiene import MEMORY_PERSISTENCE_RULE_METADATA
 from llms_txt_index.obfuscated_directive_hygiene import OBFUSCATED_DIRECTIVE_RULE_METADATA
@@ -105,6 +106,7 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
     **MEMORY_PERSISTENCE_RULE_METADATA,
     **AGENT_COLLUSION_RULE_METADATA,
     **TOOL_HIJACK_RULE_METADATA,
+    **HOMOGLYPH_RULE_METADATA,
 }
 
 VALIDATOR_RULE_METADATA: dict[str, dict[str, str]] = {
@@ -196,7 +198,7 @@ AXIOM_CATALOG: tuple[dict[str, str], ...] = (
     {
         "axiom_id": "AXIOM-LTI-HYGIENE-SKIPPED",
         "scope": "prompt_hygiene",
-        "summary": "Indirect prompt-injection scanning (`LTI-INJ-001..009`) was disabled.",
+        "summary": "Indirect prompt-injection scanning (`LTI-INJ-001..017`) was disabled.",
         "remediation": "Omit `--no-hygiene` before feeding docs to AI coding agents.",
     },
     {
