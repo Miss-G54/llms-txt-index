@@ -10,9 +10,9 @@ from llms_txt_index.rule_catalog import list_rules
 
 
 def test_version_and_catalog_v0200() -> None:
-    assert __version__ == "0.21.0"
+    assert __version__ == "0.22.0"
     cat = list_rules()
-    assert cat["rule_count"] == 23
+    assert cat["rule_count"] == 24
     ids = {r["rule_id"] for r in cat["rules"]}
     assert "LTI-INJ-016" in ids
 

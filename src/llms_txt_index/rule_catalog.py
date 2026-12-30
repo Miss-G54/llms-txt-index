@@ -14,6 +14,7 @@ from llms_txt_index.memory_persistence_hygiene import MEMORY_PERSISTENCE_RULE_ME
 from llms_txt_index.obfuscated_directive_hygiene import OBFUSCATED_DIRECTIVE_RULE_METADATA
 from llms_txt_index.stealth_hygiene import STEALTH_RULE_METADATA
 from llms_txt_index.tool_hijack_hygiene import TOOL_HIJACK_RULE_METADATA
+from llms_txt_index.workflow_hijack_hygiene import WORKFLOW_HIJACK_RULE_METADATA
 
 __all__ = [
     "AXIOM_CATALOG",
@@ -107,6 +108,7 @@ INJECTION_RULE_METADATA: dict[str, dict[str, str]] = {
     **AGENT_COLLUSION_RULE_METADATA,
     **TOOL_HIJACK_RULE_METADATA,
     **HOMOGLYPH_RULE_METADATA,
+    **WORKFLOW_HIJACK_RULE_METADATA,
 }
 
 VALIDATOR_RULE_METADATA: dict[str, dict[str, str]] = {
@@ -198,7 +200,7 @@ AXIOM_CATALOG: tuple[dict[str, str], ...] = (
     {
         "axiom_id": "AXIOM-LTI-HYGIENE-SKIPPED",
         "scope": "prompt_hygiene",
-        "summary": "Indirect prompt-injection scanning (`LTI-INJ-001..017`) was disabled.",
+        "summary": "Indirect prompt-injection scanning (`LTI-INJ-001..018`) was disabled.",
         "remediation": "Omit `--no-hygiene` before feeding docs to AI coding agents.",
     },
     {

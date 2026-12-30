@@ -79,7 +79,7 @@ def derive_manifest_axioms(
             _ax(
                 "AXIOM-LTI-HYGIENE-SKIPPED",
                 "prompt_hygiene",
-                "Indirect prompt-injection scanning (`LTI-INJ-001..008`) was explicitly disabled.",
+                "Indirect prompt-injection scanning (`LTI-INJ-001..018`) was explicitly disabled.",
                 "Re-enable hygiene scanning (omit `--no-hygiene`) before feeding docs to agents.",
             )
         )

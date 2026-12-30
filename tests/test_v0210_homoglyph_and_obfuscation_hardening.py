@@ -21,10 +21,10 @@ _SRC_DIR = _REPO_ROOT / "src" / "llms_txt_index"
 
 
 def test_v0210_version_catalog_and_modularity_ceiling() -> None:
-    assert __version__ == "0.21.0"
-    assert len(RULE_CATALOG) == 23
+    assert __version__ == "0.22.0"
+    assert len(RULE_CATALOG) == 24
     cat = list_rules()
-    assert cat["rule_count"] == 23
+    assert cat["rule_count"] == 24
     rule = get_rule("LTI-INJ-017")
     assert rule is not None
     assert rule["category"] == "prompt_hygiene"

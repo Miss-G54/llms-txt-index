@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from llms_txt_index.links import _step_fence
+from llms_txt_index.rule_catalog import INJECTION_RULE_METADATA
 from llms_txt_index.validator import (
     _BULLET_PREFIX_RE,
     _HEADING_LINE_RE,
@@ -14,20 +15,7 @@ from llms_txt_index.validator import (
     validate_manifest,
 )
 
-_SECURITY_RULE_IDS = frozenset(
-    {
-        "LTI-VAL-004",
-        "LTI-VAL-006",
-        "LTI-INJ-001",
-        "LTI-INJ-002",
-        "LTI-INJ-003",
-        "LTI-INJ-004",
-        "LTI-INJ-005",
-        "LTI-INJ-006",
-        "LTI-INJ-007",
-        "LTI-INJ-008",
-    }
-)
+_SECURITY_RULE_IDS = frozenset({"LTI-VAL-004", "LTI-VAL-006", *INJECTION_RULE_METADATA.keys()})
 
 
 def _safe_urljoin(base_url: str, href: str) -> str:

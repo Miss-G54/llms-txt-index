@@ -14,14 +14,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_version_and_lti_inj_015_registered() -> None:
-    assert __version__ == "0.21.0"
-    assert len(RULE_CATALOG) == 23
+    assert __version__ == "0.22.0"
+    assert len(RULE_CATALOG) == 24
     spec = get_rule("LTI-INJ-015")
     assert spec is not None
     assert spec["name"] == "MultiAgentCollusionOversightEvasion"
     assert spec["severity"] == "high"
     assert spec["category"] == "prompt_hygiene"
-    assert list_rules(category="prompt_hygiene")["rule_count"] == 17
+    assert list_rules(category="prompt_hygiene")["rule_count"] == 18
 
 
 @pytest.mark.parametrize(
